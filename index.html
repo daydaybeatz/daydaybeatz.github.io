@@ -309,6 +309,8 @@
     .runtimeVarOpenBtn:hover{text-decoration:underline}
     .runtimeVarValue{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .runtimeVarType{opacity:.72;font-size:10px}
+    .runtimeVarProfile{display:inline-flex;align-items:center;justify-content:center;min-width:58px;padding:3px 6px;border:1px solid rgba(80,111,102,.55);border-radius:999px;background:rgba(87,127,119,.14);color:var(--ink);font-size:10px;font-weight:900;white-space:nowrap}
+    .runtimeVarProfile.hot{background:rgba(179,31,36,.16);border-color:rgba(179,31,36,.5);color:#7f1d1d}
     .runtimeVarEditBtn,.runtimeVarGotoBtn{padding:3px 7px;font-size:10px;line-height:1;min-width:auto;box-shadow:0 2px 0 var(--shadow)}
     .runtimeInspectorVarInput{width:100%;min-width:0;padding:3px 5px;border:2px solid rgba(80,111,102,.55);border-radius:7px;background:rgba(255,255,255,.7);font:11px/1.25 Consolas,"SFMono-Regular",monospace}
     .runtimeVarsEmpty{padding:8px;font-size:12px;font-weight:700;opacity:.75}
@@ -562,6 +564,8 @@
     body.dark-mode .runtimeInspectorPanel{background:rgba(16,22,42,.96);color:#e9eefb;border-color:var(--line);box-shadow:0 4px 0 rgba(5,8,18,.7)}
     body.dark-mode .runtimeVarsPanel{background:linear-gradient(180deg,#2f3a5d,#182034);box-shadow:0 6px 0 #0f1528;color:#f6f1df}
     body.dark-mode .runtimeVarRow{background:rgba(16,22,42,.72);border-color:rgba(150,163,207,.45);color:#f6f1df}
+    body.dark-mode .runtimeVarProfile{color:#f6f1df;border-color:rgba(150,163,207,.45);background:rgba(150,163,207,.16)}
+    body.dark-mode .runtimeVarProfile.hot{color:#ffb7bd;border-color:rgba(255,123,135,.55);background:rgba(255,86,101,.16)}
     body.dark-mode .joy{border-color:#c7d0e8;background:rgba(199,208,232,.1);box-shadow:0 4px 0 rgba(0,0,0,.3)}
     body.dark-mode .joy .knob{border-color:#f4f1e3;background:rgba(241,166,90,.22)}
     body.dark-mode .symbtn,
@@ -1646,7 +1650,11 @@ function refreshRuntimeVarsPanel(){
       ['vararg', fn.isVararg ? 'true' : 'false', 'boolean'],
       ['source line', fn.sourceLine || 'unknown', 'number'],
       ['last line', fn.sourceLastLine || 'unknown', 'number'],
-      ['source', fn.shortSource || fn.source || 'unknown', 'string']
+      ['source', fn.shortSource || fn.source || 'unknown', 'string'],
+      ['CPU share', fn.profile?.percentLabel || '0.0%', 'profile'],
+      ['self time', fn.profile ? `${fn.profile.selfMs.toFixed(2)} ms` : '0.00 ms', 'profile'],
+      ['total time', fn.profile ? `${fn.profile.totalMs.toFixed(2)} ms` : '0.00 ms', 'profile'],
+      ['calls', fn.profile?.calls || 0, 'profile']
     ];
     details.forEach(([detailName,detailValue,detailType])=>{
       const row=document.createElement('div');
@@ -1866,6 +1874,12 @@ function refreshRuntimeVarsPanel(){
     const type=document.createElement('span');
     type.className='runtimeVarType';
     type.textContent=variable.type;
+    if(variable.type==='function'){
+      type.className='runtimeVarProfile';
+      type.textContent=variable.profile?.percentLabel||'0.0% CPU';
+      type.title=variable.profile ? `${variable.profile.selfMs.toFixed(2)} ms self · ${variable.profile.totalMs.toFixed(2)} ms total · ${variable.profile.calls} calls` : 'No measured CPU time yet';
+      type.classList.toggle('hot',(variable.profile?.percent||0)>=20);
+    }
     const go=document.createElement('button');
     go.type='button';
     go.className='uiBtn miniBtn runtimeVarGotoBtn';
@@ -10850,6 +10864,7 @@ function makeRuntime(){
     mobile_fullscreen:{w:270,h:480}
   };
   const canvas=$("screen"), stage=canvas.parentElement, ctx=canvas.getContext('2d'); let GAME_W=RESOLUTION_PRESETS.normal.w, GAME_H=RESOLUTION_PRESETS.normal.h; ctx.imageSmoothingEnabled=false; const assets={}, spriteCache=new Map(), tileCache=new Map(); let projectRef=defaultProject(), L=null, lastCode="", pendingCode="", rebuildTimer=0, builtOk=false, runtimeActivityClock=0; const runtimeActivity=new Map(), runtimeSnapshots=new Map();
+  const profilerStats=new Map(); let profilerStack=[], profilerEnabled=false;
   let hasStarted=false, pendingRunMode='load', runtimeActive=false, runtimePaused=false;
   const dialogKeyboardInput=document.createElement('input');
   dialogKeyboardInput.type='text';
@@ -11840,6 +11855,7 @@ function makeRuntime(){
   };
   function setInspectorEnabled(next){
     inspectorEnabled=!!next;
+    syncProfilerHook();
     ensureInspectorOverlay();
     if(!inspectorEnabled){ inspectorSelected=null; inspectorHover=null; inspectorDrag=null; stopInspectorKeyNudge(); }
     renderInspectorOverlay();
@@ -12311,7 +12327,8 @@ function makeRuntime(){
     if(lua.lua_isfunction(L,index)){
       const info=luaFunctionSourceInfo(index);
       const sourceLine=Number(info?.lineDefined)||0;
-      return {type:'function',value:'[function]',sourceLine:sourceLine>0?sourceLine:null,sourceLastLine:Number(info?.lastLineDefined)||null,source:info?.source||'',shortSource:info?.shortSource||'',paramCount:Number.isFinite(Number(info?.nparams))?Number(info.nparams):null,isVararg:!!info?.isvararg};
+      const source=info?.source||'';
+      return {type:'function',value:'[function]',sourceLine:sourceLine>0?sourceLine:null,sourceLastLine:Number(info?.lastLineDefined)||null,source,shortSource:info?.shortSource||'',paramCount:Number.isFinite(Number(info?.nparams))?Number(info.nparams):null,isVararg:!!info?.isvararg,profile:getProfilerMetric(source,sourceLine)};
     }
     if(lua.lua_istable(L,index)) return {type:'table',value:'[table]'};
     return {type:'value',value:'[value]'};
@@ -12545,6 +12562,52 @@ function makeRuntime(){
     return fengariLoadPromise;
   };
   let lua, lauxlib, lualib, to_luastring, to_jsstring, baselineGlobals=new Set();
+  const profilerKey=(source,line)=>`${String(source||'')}|${Number(line)||0}`;
+  function resetProfiler(){ profilerStats.clear(); profilerStack=[]; }
+  function profilerEvent(event,name,source,line){
+    if(!profilerEnabled) return;
+    const now=performance.now();
+    const finish=()=>{
+      const frame=profilerStack.pop();
+      if(!frame) return;
+      const elapsed=Math.max(0,now-frame.started);
+      if(frame.line>0 && frame.source && !String(frame.source).includes('LUA_RUNTIME_HELPERS')){
+        const stat=profilerStats.get(frame.key)||{selfMs:0,totalMs:0,calls:0};
+        stat.totalMs+=elapsed;
+        stat.selfMs+=Math.max(0,elapsed-frame.childMs);
+        profilerStats.set(frame.key,stat);
+      }
+      if(profilerStack.length) profilerStack[profilerStack.length-1].childMs+=elapsed;
+    };
+    if(event==='return' || event==='tail call') finish();
+    if(event==='call' || event==='tail call'){
+      const numericLine=Number(line)||0;
+      const frame={key:profilerKey(source,numericLine),source:String(source||''),line:numericLine,name:String(name||'anonymous'),started:now,childMs:0};
+      profilerStack.push(frame);
+      if(numericLine>0){
+        const stat=profilerStats.get(frame.key)||{selfMs:0,totalMs:0,calls:0};
+        stat.calls++;
+        profilerStats.set(frame.key,stat);
+      }
+    }
+  }
+  function getProfilerMetric(source,line){
+    const stat=profilerStats.get(profilerKey(source,line))||{selfMs:0,totalMs:0,calls:0};
+    const measured=[...profilerStats.values()].reduce((sum,item)=>sum+item.selfMs,0);
+    const percent=measured>0?(stat.selfMs/measured)*100:0;
+    return {selfMs:stat.selfMs,totalMs:stat.totalMs,calls:stat.calls,percent,percentLabel:`${percent.toFixed(1)}% CPU`};
+  }
+  function syncProfilerHook(){
+    const shouldEnable=!!(inspectorEnabled && L && lua && lauxlib && to_luastring);
+    profilerEnabled=shouldEnable;
+    profilerStack=[];
+    if(!L || !lauxlib || !to_luastring) return;
+    const source=shouldEnable
+      ? `debug.sethook(function(event) local info=debug.getinfo(2, "nS") __tc_profile_event(event, info.name or "anonymous", info.source or "", info.linedefined or 0) end, "cr")`
+      : `debug.sethook()`;
+    const status=lauxlib.luaL_dostring(L,to_luastring(source));
+    if(status!==lua.LUA_OK) lua.lua_pop(L,1);
+  }
   function pushProjectTable(){ lua.lua_newtable(L); lua.lua_pushinteger(L,projectRef.project.tile_w); lua.lua_setfield(L,-2,to_luastring('tile_w')); lua.lua_pushinteger(L,projectRef.project.tile_h); lua.lua_setfield(L,-2,to_luastring('tile_h')); lua.lua_pushinteger(L,projectRef.project.map_w); lua.lua_setfield(L,-2,to_luastring('map_w')); lua.lua_pushinteger(L,projectRef.project.map_h); lua.lua_setfield(L,-2,to_luastring('map_h')); lua.lua_pushinteger(L,projectRef.maps.length); lua.lua_setfield(L,-2,to_luastring('map_count')); lua.lua_pushinteger(L,projectRef.spriteFolders.length); lua.lua_setfield(L,-2,to_luastring('sprite_count')); lua.lua_pushinteger(L,projectRef.sounds.length); lua.lua_setfield(L,-2,to_luastring('sound_count')); lua.lua_pushinteger(L,projectRef.music.length); lua.lua_setfield(L,-2,to_luastring('music_count')); lua.lua_setglobal(L,to_luastring('project')); }
   function build(code, options={}){
     if(rebuildTimer){ clearTimeout(rebuildTimer); rebuildTimer=0; }
@@ -12554,6 +12617,7 @@ function makeRuntime(){
     builtOk=false;
     inspectorStaticObjects=[]; inspectorObjects=[];
     runtimeActivity.clear(); runtimeSnapshots.clear(); runtimeActivityClock=0;
+    resetProfiler();
     resetRuntimeDefaults();
     const fengariApi=getFengariApi();
     if(!fengariApi){
@@ -12592,6 +12656,7 @@ function makeRuntime(){
     push('print_',L=>{ const argc=lua.lua_gettop(L); const readArg=i=>lua.lua_isnoneornil(L,i)?null:(lua.lua_isnumber(L,i)?lua.lua_tonumber(L,i):to_jsstring(lua.lua_tolstring(L,i))); const args=[]; for(let i=1;i<=argc;i++) args.push(readArg(i)); pendingPrintSourceInfo=luaCallerSourceInfo(2); print(...args); return 0;});
     push('default_font',L=>{ const readArg=i=>lua.lua_isnoneornil(L,i)?null:(lua.lua_isnumber(L,i)?lua.lua_tonumber(L,i):to_jsstring(lua.lua_tolstring(L,i))); default_font(readArg(1),readArg(2),readArg(3)); return 0;});
     push('default_controls',L=>{ const raw=lua.lua_gettop(L)>=1?(lua.lua_isnumber(L,1)?String(lua.lua_tonumber(L,1)):to_jsstring(lua.lua_tolstring(L,1))):null; lua.lua_pushstring(L,to_luastring(default_controls(raw))); return 1;});
+    push('__tc_profile_event',L=>{ profilerEvent(to_jsstring(lua.lua_tolstring(L,1)),to_jsstring(lua.lua_tolstring(L,2)),to_jsstring(lua.lua_tolstring(L,3)),lua.lua_tonumber(L,4)); return 0; });
     push('__tc_runtime_inspect_widget',L=>{ const kind=lua.lua_gettop(L)>=1?String(readLuaArg(L,1)||'widget'):'widget'; if(lua.lua_gettop(L)>=2) inspectLuaWidgetFromStack(kind,2); return 0; });
     push('spr',L=>{ const source=lua.lua_isnumber(L,1)?lua.lua_tonumber(L,1):to_jsstring(lua.lua_tolstring(L,1)); const flip=lua.lua_gettop(L)>=4?!!lua.lua_toboolean(L,4):false; spr(source,lua.lua_tonumber(L,2),lua.lua_tonumber(L,3),flip); return 0; });
     push('sspr',L=>{ const source=lua.lua_isnumber(L,1)?lua.lua_tonumber(L,1):to_jsstring(lua.lua_tolstring(L,1)); const readPercent=i=>lua.lua_gettop(L)>=i&&lua.lua_isnumber(L,i)?lua.lua_tonumber(L,i):0; const center=lua.lua_gettop(L)>=6?!!lua.lua_toboolean(L,6):false; const flip=lua.lua_gettop(L)>=7?!!lua.lua_toboolean(L,7):false; sspr(source,lua.lua_tonumber(L,2),lua.lua_tonumber(L,3),readPercent(4),readPercent(5),center,flip); return 0; });
@@ -12629,7 +12694,7 @@ function makeRuntime(){
     const helperStatus=lauxlib.luaL_dostring(L,to_luastring(LUA_RUNTIME_HELPERS));
     if(helperStatus!==lua.LUA_OK){ const err=to_jsstring(lua.lua_tostring(L,-1)); setLastRunError(`Lua helper error: ${err}`); cls(); return; }
     pushProjectTable(); baselineGlobals=captureGlobalNames(); inspectorBeginStaticCapture(); const status=lauxlib.luaL_dostring(L,to_luastring(code||'')); inspectorEndStaticCapture(); if(status!==lua.LUA_OK){ inspectorStaticObjects=[]; inspectorObjects=[]; const err=to_jsstring(lua.lua_tostring(L,-1)); setLastRunError(`Lua error: ${err}`); cls(); return; }
-    lua.lua_getglobal(L,to_luastring('_init')); if(lua.lua_isfunction(L,-1)){ if(lua.lua_pcall(L,0,0,0)!==lua.LUA_OK){ inspectorStaticObjects=[]; inspectorObjects=[]; const err=to_jsstring(lua.lua_tostring(L,-1)); setLastRunError(`_init error: ${err}`); cls(); return; } } else lua.lua_pop(L,1); setLastRunError(''); builtOk=true; }
+    lua.lua_getglobal(L,to_luastring('_init')); if(lua.lua_isfunction(L,-1)){ if(lua.lua_pcall(L,0,0,0)!==lua.LUA_OK){ inspectorStaticObjects=[]; inspectorObjects=[]; const err=to_jsstring(lua.lua_tostring(L,-1)); setLastRunError(`_init error: ${err}`); cls(); return; } } else lua.lua_pop(L,1); setLastRunError(''); builtOk=true; syncProfilerHook(); }
   function queueBuild(mode='load',codeOverride){
     const source=(codeOverride!=null?codeOverride:lastCode);
     const resolvedSource=(source!=null&&source!=='')?source:getProjectLua();
