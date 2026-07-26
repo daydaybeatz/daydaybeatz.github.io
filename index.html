@@ -294,6 +294,8 @@
     .runtimeVarsPanel.show{display:block}
     .runtimeVarsPanel.runtimeVarsPanelAway{display:none}
     .runtimeVarsHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px;font-weight:900;letter-spacing:.08em;text-transform:uppercase}
+    .runtimeVarsTitle{display:flex;align-items:baseline;gap:7px;min-width:0}
+    .runtimeCpuUsage{font:10px/1.2 Consolas,"SFMono-Regular",monospace;letter-spacing:0;text-transform:none;opacity:.78;white-space:nowrap}
     .paletteHeaderRow{display:flex;align-items:center;justify-content:space-between;gap:8px}
     .paletteHeaderRgb{font:11px/1.25 Consolas,"SFMono-Regular",monospace;opacity:.76;text-transform:none;letter-spacing:0}
     .runtimeVarsList{display:flex;flex-direction:column;gap:6px}
@@ -696,7 +698,7 @@
       </div>
       <div class="projectRibbon" id="projectRibbon" title="Current project">(untitled)*</div>
       <button class="fileBtn" id="fileBtn">Menu</button>
-      <div class="runtimeVarsPanel" id="runtimeVarsPanel" aria-live="polite"><div class="runtimeVarsHeader"><span>Runtime Vars</span><button class="uiBtn miniBtn" id="runtimeVarsCloseBtn" type="button">Close</button></div><div class="runtimeVarsList" id="runtimeVarsList"></div></div>
+      <div class="runtimeVarsPanel" id="runtimeVarsPanel" aria-live="polite"><div class="runtimeVarsHeader"><span class="runtimeVarsTitle"><span>Runtime Vars</span><span class="runtimeCpuUsage" id="runtimeCpuUsage" title="Approximate share of recent animation-frame time spent running the game callbacks (2-second rolling window).">CPU: 0.0%</span></span><button class="uiBtn miniBtn" id="runtimeVarsCloseBtn" type="button">Close</button></div><div class="runtimeVarsList" id="runtimeVarsList"></div></div>
     </div>
 
   <div class="views">
@@ -1609,6 +1611,7 @@ function formatRuntimeVarValue(variable){
 }
 function closeRuntimeVarsPanel(){
   $('runtimeVarsPanel')?.classList.remove('show');
+  runtime?.setProfilerPanelOpen?.(false);
   runtimeVarsFunctionDetail=null;
   runtime?.renderInspectorOverlay?.();
   updateRuntimeLayoutSaveState?.();
@@ -1628,6 +1631,12 @@ function runtimeVarsPanelHasFocusedEditor(){
 function refreshRuntimeVarsPanel(){
   const list=$('runtimeVarsList');
   if(!list) return;
+  const cpu=runtime?.getRuntimeCpuMetric?.();
+  const cpuEl=$('runtimeCpuUsage');
+  if(cpuEl){
+    cpuEl.textContent=`CPU: ${(cpu?.percent||0).toFixed(1)}%`;
+    cpuEl.title='Approximate share of recent animation-frame time spent running the game callbacks (2-second rolling window). Browser rendering and editor UI work are not included.';
+  }
   list.innerHTML='';
   if(runtimeVarsFunctionDetail){
     const fn=runtimeVarsFunctionDetail;
@@ -1651,7 +1660,7 @@ function refreshRuntimeVarsPanel(){
       ['source line', fn.sourceLine || 'unknown', 'number'],
       ['last line', fn.sourceLastLine || 'unknown', 'number'],
       ['source', fn.shortSource || fn.source || 'unknown', 'string'],
-      ['CPU share', fn.profile?.percentLabel || '0.0%', 'profile'],
+      ['Runtime share', fn.profile?.percentLabel || '0.0% runtime', 'profile'],
       ['self time', fn.profile ? `${fn.profile.selfMs.toFixed(2)} ms` : '0.00 ms', 'profile'],
       ['total time', fn.profile ? `${fn.profile.totalMs.toFixed(2)} ms` : '0.00 ms', 'profile'],
       ['calls', fn.profile?.calls || 0, 'profile']
@@ -1876,8 +1885,8 @@ function refreshRuntimeVarsPanel(){
     type.textContent=variable.type;
     if(variable.type==='function'){
       type.className='runtimeVarProfile';
-      type.textContent=variable.profile?.percentLabel||'0.0% CPU';
-      type.title=variable.profile ? `${variable.profile.selfMs.toFixed(2)} ms self · ${variable.profile.totalMs.toFixed(2)} ms total · ${variable.profile.calls} calls` : 'No measured CPU time yet';
+      type.textContent=variable.profile?.percentLabel||'0.0% runtime';
+      type.title=variable.profile ? `Share of measured Lua self time · ${variable.profile.selfMs.toFixed(2)} ms self · ${variable.profile.totalMs.toFixed(2)} ms total · ${variable.profile.calls} calls` : 'No measured runtime time yet';
       type.classList.toggle('hot',(variable.profile?.percent||0)>=20);
     }
     const go=document.createElement('button');
@@ -10866,6 +10875,7 @@ function makeRuntime(){
   };
   const canvas=$("screen"), stage=canvas.parentElement, ctx=canvas.getContext('2d'); let GAME_W=RESOLUTION_PRESETS.normal.w, GAME_H=RESOLUTION_PRESETS.normal.h; ctx.imageSmoothingEnabled=false; const assets={}, spriteCache=new Map(), tileCache=new Map(); let projectRef=defaultProject(), L=null, lastCode="", pendingCode="", rebuildTimer=0, builtOk=false, runtimeActivityClock=0; const runtimeActivity=new Map(), runtimeSnapshots=new Map();
   const profilerStats=new Map(); let profilerStack=[], profilerEnabled=false, profilerPanelOpen=false;
+  const runtimeFrameSamples=[]; let lastRuntimeFrameAt=0;
   let hasStarted=false, pendingRunMode='load', runtimeActive=false, runtimePaused=false;
   const dialogKeyboardInput=document.createElement('input');
   dialogKeyboardInput.type='text';
@@ -12596,7 +12606,18 @@ function makeRuntime(){
     const stat=profilerStats.get(profilerKey(source,line))||{selfMs:0,totalMs:0,calls:0};
     const measured=[...profilerStats.values()].reduce((sum,item)=>sum+item.selfMs,0);
     const percent=measured>0?(stat.selfMs/measured)*100:0;
-    return {selfMs:stat.selfMs,totalMs:stat.totalMs,calls:stat.calls,percent,percentLabel:`${percent.toFixed(1)}% CPU`};
+    return {selfMs:stat.selfMs,totalMs:stat.totalMs,calls:stat.calls,percent,percentLabel:`${percent.toFixed(1)}% runtime`};
+  }
+  function recordRuntimeFrame(busyMs,now){
+    const intervalMs=lastRuntimeFrameAt ? Math.min(250,Math.max(0,now-lastRuntimeFrameAt)) : 0;
+    lastRuntimeFrameAt=now;
+    runtimeFrameSamples.push({at:now,busyMs:Math.max(0,busyMs),intervalMs});
+    while(runtimeFrameSamples.length && now-runtimeFrameSamples[0].at>2000) runtimeFrameSamples.shift();
+  }
+  function getRuntimeCpuMetric(){
+    const totals=runtimeFrameSamples.reduce((out,sample)=>({busyMs:out.busyMs+sample.busyMs,intervalMs:out.intervalMs+sample.intervalMs}),{busyMs:0,intervalMs:0});
+    const percent=totals.intervalMs>0?Math.min(100,(totals.busyMs/totals.intervalMs)*100):0;
+    return {...totals,percent,windowMs:2000};
   }
   function syncProfilerHook(){
     // The variables panel is also a profiler consumer. Previously the hook was
@@ -12729,8 +12750,8 @@ function makeRuntime(){
   function hasLuaFunction(name){ if(!L||!builtOk) return false; lua.lua_getglobal(L,to_luastring(name)); const exists=lua.lua_isfunction(L,-1); lua.lua_pop(L,1); return exists; }
   function callFrameCallbacks(){ if(hasLuaFunction('_tick')) return callMaybe('_tick'); return callMaybe('_update') && callMaybe('_draw'); }
   function callPausedDrawCallbacks(){ if(hasLuaFunction('_draw')){ if(!callMaybe('_draw')) return false; callMaybe('__tc_ui_flush_overlay'); drawRuntimeDialog(); return true; } return false; }
-  function tick(){ pollGamepads(); for(let i=0;i<input.btn.length;i++){ input.btnp[i]=input.btn[i]&&!input.btnPrev[i]?1:0; input.btnPrev[i]=input.btn[i]; } updateInspectorControlNudge(); tickInspectorNudge(performance.now()); if(!runtimePaused || (runtimePaused && inspectorEnabled && runtimeActive)) inspectorBeginFrame(); if(runtimeActive && !runtimePaused){ if(callFrameCallbacks()) callMaybe('__tc_ui_flush_overlay'); drawRuntimeDialog(); } else if(runtimeActive && runtimePaused && inspectorEnabled){ callPausedDrawCallbacks(); } else if(!runtimeActive){ inspectorBeginFrame(); } inspectorFinishFrame(); if($('runtimeVarsPanel')?.classList.contains('show') && !runtimeVarsFunctionDetail && performance.now()-runtimeVarsPanelRefreshAt>500){ runtimeVarsPanelRefreshAt=performance.now(); if(!runtimeVarsPanelHasFocusedEditor()) refreshRuntimeVarsPanel(); } keyPressed.clear(); input.mouse.pressed=0; input.mouse.released=0; requestAnimationFrame(tick); }
-  requestAnimationFrame(tick); resizeDisplay(); return {setLua,loadEditor,rerun,reset,startRuntime,setActive,setPaused,isPaused(){ return !!runtimePaused; },resizeDisplay,hasActiveDialog(){ return !!dialogState.active; },renderInspectorOverlay,toggleInspector(){ return setInspectorEnabled(!inspectorEnabled); },setInspectorEnabled,isInspectorEnabled(){ return !!inspectorEnabled; },setProfilerPanelOpen,hasLayoutEdits(){ return !!layoutDirty; },getLayoutOverrideCount:layoutOverrideCount,flushLayoutToProject,markLayoutSaved,resetLayoutEdits,getRuntimeVariables,setRuntimeVariable,getInspectorVariables,setInspectorVariable,goToInspectorSelection,getInspectorPointerInfo,handleInspectorKey,stopInspectorKeyNudge,syncProject(p){ projectRef=JSON.parse(JSON.stringify(p)); spriteCache.clear(); tileCache.clear(); runtimeSpriteCache.clear(); ensureProjectData(); resetRuntimeDefaults(); loadRuntimeLayoutOverrides(); leftJoy.reset(); rightJoy.reset(); input.btnFace.fill(0); input.btnDpad.fill(0); input.btn.fill(0); input.btnPrev.fill(0); input.btnp.fill(0); input.btnGamepad.fill(0); input.touchJoy.forEach(joy=>{ joy.x=0; joy.y=0; joy.down=false; }); input.gamepadJoy.forEach(joy=>{ joy.x=0; joy.y=0; joy.down=false; }); input.mouse.x=0; input.mouse.y=0; input.mouse.buttons=0; input.mouse.pressed=0; input.mouse.released=0; input.mouse.down=false; input.mouse.pointers.clear(); dialogState.active=null; dialogState.results.clear(); keyDown.clear(); keyPressed.clear(); recomputeVirtualInput(); applyInputModeUI(); }}; }
+  function tick(){ const frameAt=performance.now(); pollGamepads(); for(let i=0;i<input.btn.length;i++){ input.btnp[i]=input.btn[i]&&!input.btnPrev[i]?1:0; input.btnPrev[i]=input.btn[i]; } updateInspectorControlNudge(); tickInspectorNudge(frameAt); if(!runtimePaused || (runtimePaused && inspectorEnabled && runtimeActive)) inspectorBeginFrame(); const runtimeWorkStarted=performance.now(); if(runtimeActive && !runtimePaused){ if(callFrameCallbacks()) callMaybe('__tc_ui_flush_overlay'); drawRuntimeDialog(); } else if(runtimeActive && runtimePaused && inspectorEnabled){ callPausedDrawCallbacks(); } else if(!runtimeActive){ inspectorBeginFrame(); } recordRuntimeFrame(runtimeActive ? performance.now()-runtimeWorkStarted : 0,frameAt); inspectorFinishFrame(); if($('runtimeVarsPanel')?.classList.contains('show') && !runtimeVarsFunctionDetail && performance.now()-runtimeVarsPanelRefreshAt>500){ runtimeVarsPanelRefreshAt=performance.now(); if(!runtimeVarsPanelHasFocusedEditor()) refreshRuntimeVarsPanel(); } keyPressed.clear(); input.mouse.pressed=0; input.mouse.released=0; requestAnimationFrame(tick); }
+  requestAnimationFrame(tick); resizeDisplay(); return {setLua,loadEditor,rerun,reset,startRuntime,setActive,setPaused,isPaused(){ return !!runtimePaused; },resizeDisplay,hasActiveDialog(){ return !!dialogState.active; },renderInspectorOverlay,toggleInspector(){ return setInspectorEnabled(!inspectorEnabled); },setInspectorEnabled,isInspectorEnabled(){ return !!inspectorEnabled; },setProfilerPanelOpen,getRuntimeCpuMetric,hasLayoutEdits(){ return !!layoutDirty; },getLayoutOverrideCount:layoutOverrideCount,flushLayoutToProject,markLayoutSaved,resetLayoutEdits,getRuntimeVariables,setRuntimeVariable,getInspectorVariables,setInspectorVariable,goToInspectorSelection,getInspectorPointerInfo,handleInspectorKey,stopInspectorKeyNudge,syncProject(p){ projectRef=JSON.parse(JSON.stringify(p)); spriteCache.clear(); tileCache.clear(); runtimeSpriteCache.clear(); ensureProjectData(); resetRuntimeDefaults(); loadRuntimeLayoutOverrides(); leftJoy.reset(); rightJoy.reset(); input.btnFace.fill(0); input.btnDpad.fill(0); input.btn.fill(0); input.btnPrev.fill(0); input.btnp.fill(0); input.btnGamepad.fill(0); input.touchJoy.forEach(joy=>{ joy.x=0; joy.y=0; joy.down=false; }); input.gamepadJoy.forEach(joy=>{ joy.x=0; joy.y=0; joy.down=false; }); input.mouse.x=0; input.mouse.y=0; input.mouse.buttons=0; input.mouse.pressed=0; input.mouse.released=0; input.mouse.down=false; input.mouse.pointers.clear(); dialogState.active=null; dialogState.results.clear(); keyDown.clear(); keyPressed.clear(); recomputeVirtualInput(); applyInputModeUI(); }}; }
 function wireUI(){
   const toolbarBase=$("toolbarBase"), toolbarSub=$("toolbarSub");
   const toolbarGroups={graphics:[["sprites","Sprites"],["map","Map"]],sound:[["sounds","SFX"],["music","Music"]]};
