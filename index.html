@@ -294,7 +294,7 @@
     .runtimeVarsPanel.show{display:block}
     .runtimeVarsPanel.runtimeVarsPanelAway{display:none}
     .runtimeVarsHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px;font-weight:900;letter-spacing:.08em;text-transform:uppercase}
-    .runtimeVarsTitle{display:flex;align-items:baseline;gap:7px;min-width:0}
+    .runtimeVarsTitle{display:flex;flex-direction:column;gap:3px;min-width:0}
     .runtimeCpuUsage{font:10px/1.2 Consolas,"SFMono-Regular",monospace;letter-spacing:0;text-transform:none;opacity:.78;white-space:nowrap}
     .paletteHeaderRow{display:flex;align-items:center;justify-content:space-between;gap:8px}
     .paletteHeaderRgb{font:11px/1.25 Consolas,"SFMono-Regular",monospace;opacity:.76;text-transform:none;letter-spacing:0}
@@ -698,7 +698,7 @@
       </div>
       <div class="projectRibbon" id="projectRibbon" title="Current project">(untitled)*</div>
       <button class="fileBtn" id="fileBtn">Menu</button>
-      <div class="runtimeVarsPanel" id="runtimeVarsPanel" aria-live="polite"><div class="runtimeVarsHeader"><span class="runtimeVarsTitle"><span>Runtime Vars</span><span class="runtimeCpuUsage" id="runtimeCpuUsage" title="Approximate share of recent animation-frame time spent running the game callbacks (2-second rolling window).">CPU: 0.0%</span></span><button class="uiBtn miniBtn" id="runtimeVarsCloseBtn" type="button">Close</button></div><div class="runtimeVarsList" id="runtimeVarsList"></div></div>
+      <div class="runtimeVarsPanel" id="runtimeVarsPanel" aria-live="polite"><div class="runtimeVarsHeader"><span class="runtimeVarsTitle"><span>Runtime Vars</span><span class="runtimeCpuUsage" id="runtimeCpuUsage" title="Time spent in game callbacks">Game 0 ms</span></span><button class="uiBtn miniBtn" id="runtimeProfileBtn" type="button" aria-pressed="false" title="Measure Lua calls and self time. Profiling slows playback.">Profile</button><button class="uiBtn miniBtn" id="runtimeVarsCloseBtn" type="button">Close</button></div><div class="runtimeVarsList" id="runtimeVarsList"></div></div>
     </div>
 
   <div class="views">
@@ -1634,7 +1634,7 @@ function refreshRuntimeVarsPanel(){
   const cpu=runtime?.getRuntimeCpuMetric?.();
   const cpuEl=$('runtimeCpuUsage');
   if(cpuEl){
-    cpuEl.textContent=`CPU: ${(cpu?.percent||0).toFixed(1)}%`;
+    cpuEl.textContent=`Game ${(cpu?.meanMs||0).toFixed(1)} ms · ${(cpu?.percent||0).toFixed(0)}%`;
     cpuEl.title='Approximate share of recent animation-frame time spent running the game callbacks (2-second rolling window). Browser rendering and editor UI work are not included.';
   }
   list.innerHTML='';
@@ -1943,7 +1943,7 @@ function toggleRuntimeVarsPanel(){
   if(!panel) return;
   const show=!panel.classList.contains('show');
   panel.classList.toggle('show', show);
-  runtime?.setProfilerPanelOpen?.(show);
+  runtime?.setProfilerPanelOpen?.(show && $('runtimeProfileBtn').getAttribute('aria-pressed')==='true');
   if(!show) runtimeVarsFunctionDetail=null;
   if(show) refreshRuntimeVarsPanel();
   runtime?.renderInspectorOverlay?.();
@@ -2104,12 +2104,46 @@ function currentSpriteView(){ return ensureSpriteFolderView(currentSpriteFolder(
 function getDisplayNameWithIndex(index,name){ const clean=String(name||"").trim(); return clean?`${index} - "${clean}"`:String(index); }
 function pushSpriteHistory(){ spriteHistory.undo.push(cloneSprite(currentSprite())); if(spriteHistory.undo.length>50) spriteHistory.undo.shift(); spriteHistory.redo.length=0; }
 function cloneMapLayers(layers){ return JSON.parse(JSON.stringify(layers||[])); }
-function resetMapHistory(){ mapHistory.undo.length=0; mapHistory.redo.length=0; }
-function pushMapHistory(){ mapHistory.undo.push(cloneMapLayers(currentLayers())); if(mapHistory.undo.length>60) mapHistory.undo.shift(); mapHistory.redo.length=0; }
-function applyMapHistoryLayers(layers){
-  const mapObj=currentMap();
-  if(!mapObj) return;
-  mapObj.layers=cloneMapLayers(layers);
+let mapStroke=null;
+function resetMapHistory(){
+  mapStroke=null;
+  mapHistory.undo.length=mapHistory.redo.length=0;
+}
+function storeMapChange(change){
+  mapHistory.undo.push(change);
+  if(mapHistory.undo.length>60) mapHistory.undo.shift();
+  mapHistory.redo.length=0;
+}
+function pushMapHistory(){ storeMapChange({layers:cloneMapLayers(currentLayers())}); }
+function beginMapStroke(){
+  mapStroke={layer:state.currentLayerIndex,rows:new Map()};
+}
+function finishMapStroke(){
+  if(!mapStroke) return;
+  const stroke=mapStroke;
+  mapStroke=null;
+  const data=currentLayers()[stroke.layer].data;
+  for(const [y,row] of stroke.rows){
+    if(row.every((value,x)=>value===data[y][x])) stroke.rows.delete(y);
+  }
+  if(stroke.rows.size) storeMapChange(stroke);
+  updateMapToolButtons();
+}
+function swapMapHistory(from,to){
+  if(!from.length || mapStroke) return;
+  const entry=from.pop(),mapObj=currentMap();
+  if(entry.layers){
+    const old=mapObj.layers;
+    mapObj.layers=entry.layers;
+    entry.layers=old;
+  }else{
+    const data=mapObj.layers[entry.layer].data;
+    for(const [y,row] of entry.rows){
+      entry.rows.set(y,data[y]);
+      data[y]=row;
+    }
+  }
+  to.push(entry);
   state.currentLayerIndex=clamp(state.currentLayerIndex,0,Math.max(0,mapObj.layers.length-1));
   invalidateEditorRenderCache();
   clearMapSelection();
@@ -2186,8 +2220,29 @@ function syncMapCanvasChrome(){
   const canvasVisible=!!mapCanvasWrap && mapCanvasWrap.clientWidth>0 && mapCanvasWrap.clientHeight>0;
   if(mapOverlayTools) mapOverlayTools.classList.toggle("hidden", !(sidebarHidden && canvasVisible && state.activeView==="map"));
 }
-function currentMapHasAnimatedTiles(){ const mapObj=state.appProject&&state.appProject.maps&&state.appProject.maps[state.currentMapIndex]; if(!mapObj) return false; const ids=new Set(); for(const layer of mapObj.layers||[]){ if(!layer||layer.visible===false) continue; for(const row of layer.data||[]) for(const tid of row||[]) if(tid) ids.add(tid); } for(const id of ids){ const def=state.appProject.tileDefs&&state.appProject.tileDefs[id]; if(def&&def.animated) return true; } return false; }
-function runEditorAnimationFrame(){ if(state.activeView==='sprites' && state.spriteAnimPlaying){ drawSpriteAnimPreview(); } if(state.activeView==='map' && state.mapAnimPlaying && currentMapHasAnimatedTiles()){ drawMapEditor(); } requestAnimationFrame(runEditorAnimationFrame); }
+const visibleAnimations=new Map();
+let editorAnimationRequest=0,previewFrame=-1;
+function scheduleEditorAnimation(){
+  if(editorAnimationRequest) return;
+  if((state.activeView==='sprites' && state.spriteAnimPlaying && currentSpriteFolder().frames.length>1) ||
+     (state.activeView==='map' && state.mapAnimPlaying && visibleAnimations.size)){
+    editorAnimationRequest=requestAnimationFrame(runEditorAnimationFrame);
+  }
+}
+function runEditorAnimationFrame(){
+  editorAnimationRequest=0;
+  if(state.activeView==='sprites' && state.spriteAnimPlaying){
+    const frame=Math.floor(performance.now()*Math.max(1,state.spriteAnimSpeed||6)/1000)%currentSpriteFolder().frames.length;
+    if(frame!==previewFrame) drawSpriteAnimPreview();
+  }
+  if(state.activeView==='map' && state.mapAnimPlaying){
+    const now=performance.now();
+    for(const [def,frame] of visibleAnimations){
+      if(getAnimatedTileFrame(def,now)?.frame!==frame){ drawMapEditor(); break; }
+    }
+  }
+  scheduleEditorAnimation();
+}
 function renderRuntimeError(){ const box=$("runtimeErrorBox"), text=$("runtimeErrorText"); if(!box||!text) return; const hasError=!!state.lastRunError; text.textContent=state.lastRunError||""; box.classList.toggle("show", hasError); }
 async function copyLastRunError(){ if(!state.lastRunError){ toast('No run error has been captured yet.'); return; } try{ await copyTextToClipboard(state.lastRunError); toast('Copied last run error to clipboard.'); }catch(err){ toast(`<b>Copy failed:</b> ${escapeHtml(err&&err.message?err.message:err)}`); } }
 function getLineNumberFromLastRunError(){
@@ -2335,12 +2390,20 @@ function buildResolvedLuaLineMap(source, fileIndex, seen=new Set()){
   }
   return out;
 }
+let resolvedLineCache=null;
 function mapResolvedLuaLine(lineNumber){
   const files=state.appProject?.codeFiles||[];
   const mainIndex=getMainCodeFileIndex();
   const main=files[mainIndex];
   if(!main) return null;
-  const map=buildResolvedLuaLineMap(main.content||'', mainIndex);
+  // Include resolution depends on file names, contents and tab order.
+  if(!resolvedLineCache || resolvedLineCache.main!==mainIndex ||
+     resolvedLineCache.files.length!==files.length ||
+     files.some((file,i)=>file.name!==resolvedLineCache.files[i].name || file.content!==resolvedLineCache.files[i].content)){
+    resolvedLineCache={main:mainIndex,files:files.map(({name,content})=>({name,content})),
+      lines:buildResolvedLuaLineMap(main.content||'',mainIndex)};
+  }
+  const map=resolvedLineCache.lines;
   const hit=map[Math.max(1,lineNumber|0)-1];
   return hit && !hit.marker ? hit : null;
 }
@@ -2985,7 +3048,7 @@ function stepCodeSearchMatch(direction){
   applyCodeSearchState({keepIndex:true,scrollToMatch:true,selectMatch:true});
   updateCodeLineNumbers();
 }
-function getCurrentCodeFile(){ ensureProjectData(); state.currentCodeFile=clamp(state.currentCodeFile,0,state.appProject.codeFiles.length-1); return state.appProject.codeFiles[state.currentCodeFile]; }
+function getCurrentCodeFile(){ if(!state.appProject?.codeFiles?.length) ensureProjectData(); state.currentCodeFile=clamp(state.currentCodeFile,0,state.appProject.codeFiles.length-1); return state.appProject.codeFiles[state.currentCodeFile]; }
 function saveEditorToCurrentCodeFile(){
   const f=getCurrentCodeFile();
   const editor=$("codeEditor");
@@ -3187,7 +3250,8 @@ function transferEditorScrollToShell(){
   }
   resetCodePaneScroll();
 }
-function updateCodeLineNumbers(){
+let renderedLines=[];
+function updateCodeLineNumbers(incremental=false){
   const ed=$("codeEditor"), gutter=$("codeLineNumbers"), shell=$("codeScrollShell"), highlight=$("codeHighlight"), highlightInner=$("codeHighlightInner");
   if(!ed||!gutter) return;
   const prevTop=shell?shell.scrollTop:0;
@@ -3201,12 +3265,12 @@ function updateCodeLineNumbers(){
   const fontSize=parseFloat(metrics.fontSize)||14;
   const fontFamily=metrics.fontFamily||'monospace';
   const fontWeight=metrics.fontWeight||'400';
-  let html="", longest=0;
-  for(let i=0;i<count;i++){
-    const line=lines[i]??"";
-    longest=Math.max(longest, line.length);
-    html += `<div class="codeLineNumber${/^\s*--/.test(line)?" commentLine":""}">${i+1}</div>`;
-  }
+  let longest=0;
+  for(const line of lines) longest=Math.max(longest,line.length);
+  const numbers=gutter.firstElementChild;
+  const reuse=incremental===true && numbers && numbers.childElementCount===renderedLines.length &&
+    highlightInner && highlightInner.childElementCount===renderedLines.length;
+  const isComment=line=>/^\s*--/.test(line);
   gutter.style.width=`${Math.max(36, Math.ceil(String(count).length*(fontSize*0.68)+20))}px`;
   gutter.style.fontFamily=fontFamily;
   gutter.style.fontSize=`${fontSize}px`;
@@ -3220,14 +3284,47 @@ function updateCodeLineNumbers(){
   const editorWidth=Math.max(contentWidthPx, availableWidth);
   ed.style.minWidth=`${contentWidth}ch`;
   ed.style.width=`${editorWidth}px`;
-  ed.style.height="auto";
   const contentHeight=Math.max(shell?shell.clientHeight:0, Math.ceil((count*lineHeight)+paddingTop+paddingBottom));
   ed.style.height=`${contentHeight}px`;
   if(highlight){ highlight.style.height=`${contentHeight}px`; highlight.style.minWidth=`${contentWidth}ch`; highlight.style.width=`${editorWidth}px`; }
   if(highlightInner){ highlightInner.style.height=`${contentHeight}px`; highlightInner.style.width=`${editorWidth}px`; }
-  gutter.innerHTML=`<div class="codeLineNumbersInner" style="height:${contentHeight}px;padding-top:${paddingTop}px;padding-bottom:${paddingBottom}px;line-height:${lineHeight}px;font-size:${fontSize}px;font-family:${escapeHtml(fontFamily)};font-weight:${escapeHtml(String(fontWeight))}">${html}</div>`;
+  if(reuse){
+    // Only replace the changed span. Reuse the tail on Enter, paste and undo.
+    const oldCount=renderedLines.length;
+    let start=0,end=count,oldEnd=oldCount;
+    while(start<Math.min(oldCount,count) && lines[start]===renderedLines[start]) start++;
+    while(end>start && oldEnd>start && lines[end-1]===renderedLines[oldEnd-1]){ end--; oldEnd--; }
+    const anchor=highlightInner.children[oldEnd]||null;
+    for(let i=oldEnd-1;i>=start;i--) highlightInner.children[i].remove();
+    const fragment=document.createDocumentFragment();
+    for(let i=start;i<end;i++){
+      const row=document.createElement('div');
+      row.className='codeHighlightLine';
+      row.innerHTML=highlightLuaLine(lines[i]);
+      fragment.appendChild(row);
+    }
+    highlightInner.insertBefore(fragment,anchor);
+    while(numbers.childElementCount>count) numbers.lastElementChild.remove();
+    const newNumbers=document.createDocumentFragment();
+    for(let i=oldCount;i<count;i++){
+      const row=document.createElement('div');
+      row.className='codeLineNumber';
+      row.textContent=i+1;
+      newNumbers.appendChild(row);
+    }
+    numbers.appendChild(newNumbers);
+    for(let i=start;i<(count===oldCount?end:count);i++){
+      if(i>=oldCount || isComment(lines[i])!==isComment(renderedLines[i]))
+        numbers.children[i].classList.toggle('commentLine',isComment(lines[i]));
+    }
+    numbers.style.height=`${contentHeight}px`;
+  }else{
+    const html=lines.map((line,i)=>`<div class="codeLineNumber${isComment(line)?" commentLine":""}">${i+1}</div>`).join('');
+    gutter.innerHTML=`<div class="codeLineNumbersInner" style="height:${contentHeight}px;padding-top:${paddingTop}px;padding-bottom:${paddingBottom}px;line-height:${lineHeight}px;font-size:${fontSize}px;font-family:${escapeHtml(fontFamily)};font-weight:${escapeHtml(String(fontWeight))}">${html}</div>`;
+    renderCodeHighlight();
+  }
+  renderedLines=lines;
   gutter.style.minHeight=`${contentHeight}px`;
-  renderCodeHighlight();
   if(shell){
     shell.scrollTop=prevTop;
     shell.scrollLeft=prevLeft;
@@ -3236,10 +3333,10 @@ function updateCodeLineNumbers(){
 }
 function splitLuaLineComment(line){ let quote=null; for(let i=0;i<line.length;i++){ const ch=line[i], next=line[i+1]; if(quote){ if(ch==="\\"){ i++; continue; } if(ch===quote) quote=null; continue; } if(ch==='"'||ch==="'"){ quote=ch; continue; } if(ch==="-"&&next==="-") return {code:line.slice(0,i), comment:line.slice(i)}; } return {code:line, comment:""}; }
 function codeTokenHtml(cls,value){ return `<span class="${cls}">${escapeHtml(value)}</span>`; }
+const luaHighlightKeywords=new Set(["function","local","if","then","elseif","else","end","for","in","while","do","repeat","until","return","break","and","or","not","true","false","nil"]);
+const luaHighlightBuiltins=new Set(["_init","_tick","_update","_draw","print","print_","cls","camera","map","pmap","spr","sspr","animate","rect","rectfill","circ","circfill","color","btn","btnp","mouse","key","keyp","joyx","joyy","solid","wall","fget","mget","mset","pset","pget","line","clip","zoom","sfx","music","message_box","confirm_box","entry_box","default_box","default_font","default_controls","save_data","load_data","clock","abs","flr","sin","cosin","tan","rnd","sub","tostr","upper","add","nb","del","deli","all","foreach","default_button","default_dropdown","default_ui_theme","ui_button","ui_buttons","ui_dropdown","arrange","pairs"]);
 function highlightLuaLine(line){
   const {code, comment}=splitLuaLineComment(line);
-  const keywords=new Set(["function","local","if","then","elseif","else","end","for","in","while","do","repeat","until","return","break","and","or","not","true","false","nil"]);
-  const builtins=new Set(["_init","_tick","_update","_draw","print","print_","cls","camera","map","pmap","spr","sspr","animate","rect","rectfill","circ","circfill","color","btn","btnp","mouse","key","keyp","joyx","joyy","solid","wall","fget","mget","mset","pset","pget","line","clip","zoom","sfx","music","message_box","confirm_box","entry_box","default_box","default_font","default_controls","save_data","load_data","clock","abs","flr","sin","cosin","tan","rnd","sub","tostr","upper","add","nb","del","deli","all","foreach","default_button","default_dropdown","default_ui_theme","ui_button","ui_buttons","ui_dropdown","arrange","pairs"]);
   let html="";
   const regex=/(\b\d+(?:\.\d+)?\b|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_][A-Za-z0-9_]*|==|~=|<=|>=|\.\.\.|\.\.|[+\-*\/%#=<>]+)/g;
   let last=0, match;
@@ -3249,8 +3346,8 @@ function highlightLuaLine(line){
     let cls='tok-identifier';
     if(/^\d/.test(token)) cls='tok-number';
     else if(token[0]==='"' || token[0]==="'") cls='tok-string';
-    else if(keywords.has(token)) cls='tok-keyword';
-    else if(builtins.has(token)) cls='tok-builtin';
+    else if(luaHighlightKeywords.has(token)) cls='tok-keyword';
+    else if(luaHighlightBuiltins.has(token)) cls='tok-builtin';
     else if(/^[+\-*\/%#=<>.]+$/.test(token)) cls='tok-operator';
     else if(/^[A-Za-z_]/.test(token)){
       const rest=code.slice(regex.lastIndex);
@@ -3366,7 +3463,7 @@ function resolveIncludes(source, seen=new Set()){
 function getProjectLua(){ saveEditorToCurrentCodeFile(); const main=(state.appProject.codeFiles||[]).find(f=>f.name==="main.lua") || getCurrentCodeFile(); const source=main?main.content:($("codeEditor").value||""); return resolveIncludes(stripInspectorCodeOverridesFromSource(source)); }
 function updateLogicButton(){ const b=$("logicBtn"); if(!b) return; b.textContent = "Code"; }
 function projectFingerprint(){
-  try{ return JSON.stringify(cloneProjectSnapshot(state.appProject,{stripMusicData:true})); }
+  try{ return JSON.stringify(snapshotFields(state.appProject,true)); }
   catch(_){ return ""; }
 }
 function markProjectClean(){ state.savedProjectFingerprint=projectFingerprint(); updateProjectRibbon(); }
@@ -3375,11 +3472,15 @@ function projectHasUnsavedChanges(){
   if(!state.hasSaved || !state.currentProjectName) return true;
   return projectFingerprint() !== state.savedProjectFingerprint;
 }
-function updateProjectRibbon(){
+let ribbonTimer=0;
+function updateProjectRibbon(typing=false){
+  clearTimeout(ribbonTimer);
+  // Show the dirty indicator immediately, reconcile exact undo after a burst.
+  if(typing && state.hasSaved) ribbonTimer=setTimeout(()=>updateProjectRibbon(),400);
   const ribbon=$("projectRibbon");
   if(!ribbon) return;
   const name=(state.hasSaved && state.currentProjectName) ? state.currentProjectName : "(untitled)";
-  const text=`${name}${projectHasUnsavedChanges()?"*":""}`;
+  const text=`${name}${typing || projectHasUnsavedChanges()?"*":""}`;
   ribbon.textContent=text;
   ribbon.title=`Current project: ${text}`;
   ribbon.classList.toggle("hidden", state.activeView==="runtime");
@@ -3718,24 +3819,32 @@ function restoreProjectMusicAccess(reason='project', options={}){
   return hydrateMissingMusicFromDb(state.appProject, options).catch(err=>{ console.warn('Music restore failed', err); return 0; });
 }
 function loadAutoBackup(){ try{ return JSON.parse(localStorage.getItem(BACKUP_KEY)||"null"); }catch(_){ return null; } }
-function saveAutoBackupSnapshot(){
-  if(!state.appProject) return false;
+let previousBackup='',backupInProgress=false;
+const backedUpAudio=new WeakMap();
+async function saveAutoBackupSnapshot(){
+  if(!state.appProject || backupInProgress) return false;
+  backupInProgress=true;
   try{
     saveEditorToCurrentCodeFile();
-    persistProjectMusicAssets(state.appProject).catch(err=>console.warn('Auto-backup music asset save failed', err));
-    const backup={ t:Date.now(), name:state.currentProjectName||'unsaved project', hasSaved:!!state.hasSaved, project:cloneProjectSnapshot(state.appProject,{stripMusicData:true}) };
-    try{
-      localStorage.setItem(BACKUP_KEY, JSON.stringify(backup));
-    }catch(err){
-      console.warn('Auto-backup save failed.', err);
-      backup.project=cloneProjectSnapshot(state.appProject,{stripMusicData:true});
-      localStorage.setItem(BACKUP_KEY, JSON.stringify(backup));
+    const project=state.appProject;
+    for(const track of project.music||[]){
+      const source=track.musicBlob||track.fileBlob||track.audioBlob||track.fileData||
+        (String(track.file||'').startsWith('data:') ? track.file : null);
+      if(!source || backedUpAudio.get(track)===source) continue;
+      if(!await putMusicAsset(track)) throw new Error('Music storage unavailable');
+      backedUpAudio.set(track,source);
     }
+    if(project!==state.appProject) return false;
+    const payload=JSON.stringify({name:state.currentProjectName||'unsaved project',hasSaved:!!state.hasSaved,project:snapshotFields(project,true)});
+    if(payload===previousBackup) return true;
+    // One atomic write. Leave the previous recovery point intact on quota errors.
+    localStorage.setItem(BACKUP_KEY,`{"t":${Date.now()},${payload.slice(1)}`);
+    previousBackup=payload;
     return true;
   }catch(err){
-    console.warn('Auto-backup failed', err);
+    console.warn('Auto-backup failed',err);
     return false;
-  }
+  }finally{ backupInProgress=false; }
 }
 function formatBackupTime(timestamp){
   const date=new Date(Number(timestamp)||Date.now());
@@ -3799,19 +3908,23 @@ async function loadAutoBackupProject(){
   return true;
 }
 function startAutoBackupTimer(){
-  saveAutoBackupSnapshot();
+  // Opening a fresh editor shouldn't replace the last recovery point with blank code.
+  if(loadAutoBackup()){
+    previousBackup=JSON.stringify({name:state.currentProjectName||'unsaved project',hasSaved:!!state.hasSaved,project:snapshotFields(state.appProject,true)});
+  }else saveAutoBackupSnapshot();
   setInterval(saveAutoBackupSnapshot, AUTO_BACKUP_INTERVAL_MS);
 }
-function cloneProjectSnapshot(projectLike, options={}){
-  const fallback=defaultProject();
-  if(!projectLike||typeof projectLike!=='object') return fallback;
-  const clone=JSON.parse(JSON.stringify(projectLike));
+// Drop media before serializing. Snapshot callers that retain the object get a deep copy.
+function snapshotFields(projectLike,stripMusicData){
+  if(!projectLike || typeof projectLike!=='object') return defaultProject();
+  const clone={...projectLike};
+  if(Array.isArray(clone.music)) clone.music=clone.music.map(track=>track?{...track}:track);
   if(Array.isArray(clone.music)){
     clone.music.forEach(track=>{
       if(!track) return;
       track.audioId=String(track.audioId||track.musicStorageKey||'');
       track.musicStorageKey=String(track.musicStorageKey||track.audioId||'');
-      if(options.stripMusicData){
+      if(stripMusicData){
         track.fileData='';
         if(String(track.file||'').startsWith('data:') || String(track.file||'').startsWith('blob:')) track.file='';
       }
@@ -3826,9 +3939,11 @@ function cloneProjectSnapshot(projectLike, options={}){
       delete track.fileMissing;
     });
   }
-  if(!Array.isArray(clone.palette)) clone.palette=[...fallback.palette];
-  else clone.palette=clone.palette.slice();
+  if(!Array.isArray(clone.palette)) clone.palette=defaultProject().palette;
   return clone;
+}
+function cloneProjectSnapshot(projectLike,options={}){
+  return JSON.parse(JSON.stringify(snapshotFields(projectLike,options.stripMusicData)));
 }
 function refreshProjectList(){
   const list=$("projectList");
@@ -4090,9 +4205,46 @@ async function ensureJsZipLoaded(){
   if(!lib) throw new Error('Zip library did not initialize.');
   return lib;
 }
+// These helpers are also embedded in exported HTML. Keep them self-contained.
+function visibleTileRange(origin,step,extent,count){
+  // Pad by a screen pixel for rounding and minimum-size rasterized tiles.
+  return [Math.max(0,Math.floor((-1-origin)/step)), Math.min(count,Math.ceil((extent+1-origin)/step))];
+}
+function createCanvasCache(pixelBudget=4194304,entryBudget=512){
+  const entries=new Map();
+  let pixels=0;
+  return {
+    get size(){ return entries.size; },
+    has(key){ return entries.has(key); },
+    get(key){
+      const hit=entries.get(key);
+      if(hit){ entries.delete(key); entries.set(key,hit); }
+      return hit;
+    },
+    set(key,canvas){
+      const cost=canvas.width*canvas.height;
+      if(cost>pixelBudget) return;
+      const existing=entries.get(key);
+      if(existing){ pixels-=existing.width*existing.height; entries.delete(key); }
+      while(entries.size>=entryBudget || pixels+cost>pixelBudget){
+        const oldest=entries.keys().next().value, item=entries.get(oldest);
+        entries.delete(oldest);
+        pixels-=item.width*item.height;
+      }
+      entries.set(key,canvas);
+      pixels+=cost;
+    },
+    clear(){ entries.clear(); pixels=0; }
+  };
+}
+function paletteSignature(indices,colors){
+  if(!indices.size && !colors.size) return '';
+  return JSON.stringify([[...indices].sort(),[...colors].sort()]);
+}
 function buildExportRuntimeSource(projectJson, codeJson){
   return [
     "(function(){",
+    visibleTileRange.toString(), createCanvasCache.toString(), paletteSignature.toString(),
     "const projectRef="+projectJson+";",
     "const code="+codeJson+";",
     "const c=document.getElementById('c'),ctx=c.getContext('2d'),errEl=document.getElementById('err');ctx.imageSmoothingEnabled=false;function showErr(m){if(errEl){errEl.textContent=String(m);errEl.style.display='block';}}",
@@ -4124,11 +4276,11 @@ function buildExportRuntimeSource(projectJson, codeJson){
 	    "function toColorByte(value,fallback){const n=Number(value);if(!Number.isFinite(n))return fallback|0;return Math.max(0,Math.min(255,Math.round(n)))|0} function color(r,g,b){const prev={r:col.r,g:col.g,b:col.b};col={r:toColorByte(r,col.r),g:toColorByte(g,col.g),b:toColorByte(b,col.b)};const next='rgb('+col.r+','+col.g+','+col.b+')';lastColorCall={value:next,prev};return next} function sty(){return 'rgb('+col.r+','+col.g+','+col.b+')'} function normalizePalColorToken(value){return String(value||'').trim().toLowerCase()} function basePaletteColor(index){const value=projectRef.palette[index|0];return value||sty()} function applyPalRemap(index,colorValue){if(Number.isFinite(index)&&palIndexRemap.has(index|0))return palIndexRemap.get(index|0);const token=normalizePalColorToken(colorValue);if(token&&palColorRemap.has(token))return palColorRemap.get(token);return colorValue} function paletteColor(index){return applyPalRemap(index|0,basePaletteColor(index))} function resolveDrawColor(value){if(value==null||value==='')return null;if(typeof value==='number'&&Number.isFinite(value))return paletteColor(value|0);const s=String(value).trim();if(/^\\d+$/.test(s))return paletteColor(parseInt(s,10));const token=normalizePalColorToken(s);return (token&&palColorRemap.has(token))?palColorRemap.get(token):(s||null)} function pal(from,to){if(arguments.length===0||(from==null&&to==null)){palIndexRemap.clear();palColorRemap.clear();return 0}const sourceRaw=String(from??'').trim();if(!sourceRaw)return 0;const sourceIsIndex=/^-?\\d+$/.test(sourceRaw);if(to==null||String(to).trim()===''){if(sourceIsIndex)palIndexRemap.delete(parseInt(sourceRaw,10)|0);else palColorRemap.delete(normalizePalColorToken(sourceRaw));return 0}const targetColor=resolveDrawColor(to);if(!targetColor)return 0;if(sourceIsIndex)palIndexRemap.set(parseInt(sourceRaw,10)|0,targetColor);else palColorRemap.set(normalizePalColorToken(sourceRaw),targetColor);return 0} function resolvePrintColor(value){if(value==null)return null;if(typeof value==='string'&&value.trim().toLowerCase()==='nil')return null;return resolveDrawColor(value)} function resolvePrintFont(value,fallbackFont){const raw=String(value??'').trim();if(!raw||raw.toLowerCase()==='nil')return fallbackFont||DEFAULT_PRINT_FONT;return normalizePrintFontName(raw)} function hexToRgb(value){const s=String(value||'').trim();if(/^#([0-9a-f]{3})$/i.test(s)){const m=s.slice(1);return{r:parseInt(m[0]+m[0],16),g:parseInt(m[1]+m[1],16),b:parseInt(m[2]+m[2],16)}}if(/^#([0-9a-f]{6})$/i.test(s)){return{r:parseInt(s.slice(1,3),16),g:parseInt(s.slice(3,5),16),b:parseInt(s.slice(5,7),16)}}const rgb=s.match(/^rgb\\((\\d+),\\s*(\\d+),\\s*(\\d+)\\)$/i);return rgb?{r:parseInt(rgb[1],10),g:parseInt(rgb[2],10),b:parseInt(rgb[3],10)}:null} function pixelFillStyle(colorValue){return resolveDrawColor(colorValue)||sty()} function pset(x,y,colorIndex){const _cp=clipPush();const size=Math.max(1,Math.round(viewZoom));ctx.fillStyle=pixelFillStyle(colorIndex);ctx.fillRect(sx(x),sy(y),size,size);clipPop(_cp);return 0} function pget(x,y){const px=clamp(sx(x),0,c.width-1),py=clamp(sy(y),0,c.height-1),data=ctx.getImageData(px,py,1,1).data;if(data[3]===0)return-1;for(let i=0;i<projectRef.palette.length;i++){const rgb=hexToRgb(projectRef.palette[i]);if(rgb&&rgb.r===data[0]&&rgb.g===data[1]&&rgb.b===data[2])return i}return-1} function line(x0,y0,x1,y1,colorIndex){const _cp=clipPush();let ax=Math.round(Number(x0)||0),ay=Math.round(Number(y0)||0),bx=Math.round(Number(x1)||0),by=Math.round(Number(y1)||0);const dx=Math.abs(bx-ax),sxStep=ax<bx?1:-1,dy=-Math.abs(by-ay),syStep=ay<by?1:-1;let err=dx+dy;const size=Math.max(1,Math.round(viewZoom));ctx.fillStyle=pixelFillStyle(colorIndex);while(true){ctx.fillRect(sx(ax),sy(ay),size,size);if(ax===bx&&ay===by)break;const e2=err*2;if(e2>=dy){err+=dy;ax+=sxStep}if(e2<=dx){err+=dx;ay+=syStep}}clipPop(_cp);return 0}",
 	    "function rect(x0,y0,x1,y1,colorIndex){const left=Math.round(Math.min(Number(x0)||0,Number(x1)||0)),right=Math.round(Math.max(Number(x0)||0,Number(x1)||0)),top=Math.round(Math.min(Number(y0)||0,Number(y1)||0)),bottom=Math.round(Math.max(Number(y0)||0,Number(y1)||0));for(let x=left;x<=right;x++){pset(x,top,colorIndex);pset(x,bottom,colorIndex)}for(let y=top;y<=bottom;y++){pset(left,y,colorIndex);pset(right,y,colorIndex)}}function rectfill(x0,y0,a,b,colorIndex,outlineColor){const hasPaletteColor=colorIndex!=null;const left=Number(x0)||0;const top=Number(y0)||0;const right=hasPaletteColor?(Number(a)||0):left+(Number(a)||0);const bottom=hasPaletteColor?(Number(b)||0):top+(Number(b)||0);const x=Math.min(left,right),y=Math.min(top,bottom),w=Math.abs(right-left)+(hasPaletteColor?1:0),h=Math.abs(bottom-top)+(hasPaletteColor?1:0);ctx.fillStyle=hasPaletteColor?(resolveDrawColor(colorIndex)||sty()):sty();ctx.fillRect(sx(x),sy(y),Math.max(1,Math.round(w*viewZoom)),Math.max(1,Math.round(h*viewZoom)));if(outlineColor!=null)rect(x,y,x+w-1,y+h-1,outlineColor)}function circ(x,y,r,colorIndex){let cx=Math.round(Number(x)||0),cy=Math.round(Number(y)||0),rr=Math.max(0,Math.round(Number(r)||0));let px=rr,py=0,err=1-rr;while(px>=py){pset(cx+px,cy+py,colorIndex);pset(cx+py,cy+px,colorIndex);pset(cx-py,cy+px,colorIndex);pset(cx-px,cy+py,colorIndex);pset(cx-px,cy-py,colorIndex);pset(cx-py,cy-px,colorIndex);pset(cx+py,cy-px,colorIndex);pset(cx+px,cy-py,colorIndex);py++;if(err<0){err+=2*py+1}else{px--;err+=2*(py-px+1)}}}function circfill(x,y,r,colorIndex,outlineColor){const cx=Math.round(Number(x)||0),cy=Math.round(Number(y)||0),rr=Math.max(0,Math.round(Number(r)||0));for(let dy=-rr;dy<=rr;dy++){const span=Math.floor(Math.sqrt(Math.max(0,rr*rr-dy*dy)));line(cx-span,cy+dy,cx+span,cy+dy,colorIndex)}if(outlineColor!=null)circ(cx,cy,rr,outlineColor)}",
 	    "function default_font(font,size,colorValue){const fileMenuFont=normalizePrintFontName(projectRef.settings&&projectRef.settings.defaultPrintFont);defaultPrintState.font=resolvePrintFont(font,fileMenuFont);if(font==null||(typeof font==='string'&&font.trim().toLowerCase()==='nil'))defaultPrintState.font=null;if(size==null||(typeof size==='string'&&size.trim().toLowerCase()==='nil'))defaultPrintState.size=null;else defaultPrintState.size=Math.max(1,Number(size)||12);if(colorValue==null||(typeof colorValue==='string'&&colorValue.trim().toLowerCase()==='nil'))defaultPrintState.color=null;else{const parsed=resolvePrintColor(colorValue);defaultPrintState.color=parsed!=null?parsed:null}return 0}function printTextSegments(text,fill){const source=String(text),segments=[];let segment='',segmentFill=fill;const flush=()=>{if(segment){segments.push({text:segment,fill:segmentFill});segment=''}};for(let i=0;i<source.length;i++){const code=source.charCodeAt(i);if(code>=0&&code<=31&&projectRef.palette[code]){flush();segmentFill=paletteColor(code)}else segment+=source[i]}flush();return segments.length?segments:[{text:'',fill}]}function print(t,a,b,c,d,e,f,g){const _cp=clipPush();const oldFill=ctx.fillStyle,oldStroke=ctx.strokeStyle;const fileMenuFont=normalizePrintFontName(projectRef.settings&&projectRef.settings.defaultPrintFont);const defaultFont=defaultPrintState.font||fileMenuFont;const defaultFontSize=defaultPrintState.size==null?12:defaultPrintState.size;const defaultFill=defaultPrintState.color??sty();let text=t,x=0,y=0,fontSize=defaultFontSize,fill=defaultFill,outline=null,font=defaultFont;if(arguments.length>=4&&typeof a==='number'&&typeof b==='number'&&typeof c==='number'){fontSize=(a==null||String(a).trim().toLowerCase()==='nil')?defaultFontSize:(Number(a)||defaultFontSize);x=b;y=c;const parsedFill=resolvePrintColor(d);if(parsedFill!=null)fill=parsedFill;outline=resolvePrintColor(e);font=resolvePrintFont(f,defaultFont)}else if(a!=null&&b!=null&&c!=null&&typeof a==='number'&&typeof b==='number'&&typeof c==='number'){x=0;y=0;fill='rgb('+((a|0))+','+((b|0))+','+((c|0))+')'}else if(typeof a==='string'||(typeof a==='number'&&(b==null||typeof b!=='number'||c!=null))){const parsedFill=resolvePrintColor(a);if(parsedFill!=null)fill=parsedFill;outline=resolvePrintColor(b)}else{if(typeof a==='number'){x=a;y=(typeof b==='number')?b:0}else{if(a!=null)fontSize=(Number(a)||defaultFontSize);x=(typeof b==='number')?b:0;y=(typeof c==='number')?c:0}if(typeof a!=='number'){outline=resolvePrintColor(b);const parsedFill=resolvePrintColor(c);if(parsedFill!=null)fill=parsedFill}}fontSize=Math.max(1,Math.round(fontSize*viewZoom));const fontFamily=String.fromCharCode(34)+String(font).replace(new RegExp(String.fromCharCode(34),'g'),String.fromCharCode(92,34))+String.fromCharCode(34);ctx.font=fontSize+'px '+fontFamily;ctx.textAlign='left';ctx.textBaseline='top';const dx=Math.round(sx(x)),dy=Math.round(sy(y));ctx.lineWidth=Math.max(1,Math.round(viewZoom));let cursorX=dx;for(const part of printTextSegments(text,fill)){if(!part.text)continue;if(outline!=null){ctx.strokeStyle=outline;ctx.strokeText(part.text,cursorX,dy)}ctx.fillStyle=part.fill;ctx.fillText(part.text,cursorX,dy);cursorX+=ctx.measureText(part.text).width}ctx.fillStyle=oldFill;ctx.strokeStyle=oldStroke;clipPop(_cp)}const print_=print;",
-	    "const runtimeSpriteCache=new Map();function getRuntimeSpriteCanvas(ref,w,h){const r=(typeof ref==='object')?ref:parseSpriteRef(ref);if(!r)return null;const folder=projectRef.spriteFolders[r.folder],s=folder&&folder.frames[r.frame];if(!s)return null;const canvasW=Math.max(1,Math.round(w||s.w)),canvasH=Math.max(1,Math.round(h||s.h));const key=r.folder+':'+r.frame+':'+canvasW+'x'+canvasH;const cached=runtimeSpriteCache.get(key);if(cached)return cached;const spriteCanvas=document.createElement('canvas');spriteCanvas.width=canvasW;spriteCanvas.height=canvasH;const spriteCtx=spriteCanvas.getContext('2d');if(spriteCtx)spriteCtx.imageSmoothingEnabled=false;for(let yy=0;yy<s.h;yy++)for(let xx=0;xx<s.w;xx++){const p=s.pixels[yy][xx];if(p>=0&&projectRef.palette[p]){const x0=Math.round(xx*canvasW/s.w),x1=Math.round((xx+1)*canvasW/s.w),y0=Math.round(yy*canvasH/s.h),y1=Math.round((yy+1)*canvasH/s.h);spriteCtx.fillStyle=projectRef.palette[p];spriteCtx.fillRect(x0,y0,Math.max(1,x1-x0),Math.max(1,y1-y0))}}runtimeSpriteCache.set(key,spriteCanvas);return spriteCanvas}function drawInternalSpriteRuntime(ref,x,y,scaleX,scaleY,angleDeg,flip){scaleX=Number(scaleX);scaleY=Number(scaleY);if(!Number.isFinite(scaleX)||scaleX===0)scaleX=1;if(!Number.isFinite(scaleY)||scaleY===0)scaleY=1;const r=(typeof ref==='object')?ref:parseSpriteRef(ref);if(!r)return false;const folder=projectRef.spriteFolders[r.folder],s=folder&&folder.frames[r.frame];if(!s)return false;const drawW=Math.max(1,Math.round(s.w*Math.abs(scaleX)*viewZoom)),drawH=Math.max(1,Math.round(s.h*Math.abs(scaleY)*viewZoom));const spriteCanvas=getRuntimeSpriteCanvas(r,drawW,drawH);if(!spriteCanvas)return false;const dx=Math.round(sx(x)),dy=Math.round(sy(y));const hasRotate=Math.abs(Number(angleDeg)||0)>0.0001,scaleFlipX=scaleX<0?-1:1,scaleFlipY=scaleY<0?-1:1,shouldFlip=!!flip;ctx.imageSmoothingEnabled=false;if(!hasRotate&&!shouldFlip&&scaleFlipX===1&&scaleFlipY===1){ctx.drawImage(spriteCanvas,dx,dy);return true}const cx=dx+drawW/2,cy=dy+drawH/2;ctx.save();ctx.translate(cx,cy);if(hasRotate)ctx.rotate((Number(angleDeg)||0)*Math.PI/180);ctx.scale((shouldFlip?-1:1)*scaleFlipX,scaleFlipY);ctx.drawImage(spriteCanvas,Math.round(-drawW/2),Math.round(-drawH/2));ctx.restore();return true}",
+	    "const runtimeSpriteCache=createCanvasCache();function getRuntimeSpriteCanvas(ref,w,h){const r=(typeof ref==='object')?ref:parseSpriteRef(ref);if(!r)return null;const folder=projectRef.spriteFolders[r.folder],s=folder&&folder.frames[r.frame];if(!s)return null;const canvasW=Math.max(1,Math.round(w||s.w)),canvasH=Math.max(1,Math.round(h||s.h));const key=r.folder+':'+r.frame+':'+canvasW+'x'+canvasH+':'+paletteSignature(palIndexRemap,palColorRemap);const cached=runtimeSpriteCache.get(key);if(cached)return cached;const spriteCanvas=document.createElement('canvas');spriteCanvas.width=canvasW;spriteCanvas.height=canvasH;const spriteCtx=spriteCanvas.getContext('2d');if(spriteCtx)spriteCtx.imageSmoothingEnabled=false;for(let yy=0;yy<s.h;yy++)for(let xx=0;xx<s.w;xx++){const p=s.pixels[yy][xx];if(p>=0&&projectRef.palette[p]){const x0=Math.round(xx*canvasW/s.w),x1=Math.round((xx+1)*canvasW/s.w),y0=Math.round(yy*canvasH/s.h),y1=Math.round((yy+1)*canvasH/s.h);spriteCtx.fillStyle=paletteColor(p);spriteCtx.fillRect(x0,y0,Math.max(1,x1-x0),Math.max(1,y1-y0))}}runtimeSpriteCache.set(key,spriteCanvas);return spriteCanvas}function drawInternalSpriteRuntime(ref,x,y,scaleX,scaleY,angleDeg,flip){scaleX=Number(scaleX);scaleY=Number(scaleY);if(!Number.isFinite(scaleX)||scaleX===0)scaleX=1;if(!Number.isFinite(scaleY)||scaleY===0)scaleY=1;const r=(typeof ref==='object')?ref:parseSpriteRef(ref);if(!r)return false;const folder=projectRef.spriteFolders[r.folder],s=folder&&folder.frames[r.frame];if(!s)return false;const drawW=Math.max(1,Math.round(s.w*Math.abs(scaleX)*viewZoom)),drawH=Math.max(1,Math.round(s.h*Math.abs(scaleY)*viewZoom));const spriteCanvas=getRuntimeSpriteCanvas(r,drawW,drawH);if(!spriteCanvas)return false;const dx=Math.round(sx(x)),dy=Math.round(sy(y));const hasRotate=Math.abs(Number(angleDeg)||0)>0.0001,scaleFlipX=scaleX<0?-1:1,scaleFlipY=scaleY<0?-1:1,shouldFlip=!!flip;ctx.imageSmoothingEnabled=false;if(!hasRotate&&!shouldFlip&&scaleFlipX===1&&scaleFlipY===1){ctx.drawImage(spriteCanvas,dx,dy);return true}const cx=dx+drawW/2,cy=dy+drawH/2;ctx.save();ctx.translate(cx,cy);if(hasRotate)ctx.rotate((Number(angleDeg)||0)*Math.PI/180);ctx.scale((shouldFlip?-1:1)*scaleFlipX,scaleFlipY);ctx.drawImage(spriteCanvas,Math.round(-drawW/2),Math.round(-drawH/2));ctx.restore();return true}",
 	    "function percentScale(value){const n=Number(value);if(!Number.isFinite(n)||n===0)return 1;if(n>0)return Math.max(0.001,1+(n*0.09));return Math.max(0.001,1+(n/100));}function spr(v,x,y,flip){const _cp=clipPush();if(typeof v==='number')v=String(v);const r=parseSpriteRef(v);if(r){drawInternalSpriteRuntime(r,x,y,1,1,0,!!flip);clipPop(_cp);return;}if(isImageLike(v)){clipPop(_cp);return;}clipPop(_cp);}function sspr(v,x,y,w,h,center,flip){const _cp=clipPush();if(typeof v==='number')v=String(v);const r=parseSpriteRef(v);if(r){const folder=projectRef.spriteFolders[r.folder],sp=folder&&folder.frames[r.frame];if(sp){const scaleX=percentScale(w),scaleY=percentScale(h);let dx=Number(x)||0,dy=Number(y)||0;if(center===true){dx-=((sp.w*Math.abs(scaleX))-sp.w)/2;dy-=((sp.h*Math.abs(scaleY))-sp.h)/2}drawInternalSpriteRuntime(r,dx,dy,scaleX,scaleY,0,!!flip);}clipPop(_cp);return;}if(isImageLike(v)){clipPop(_cp);return;}clipPop(_cp);}function r_spr(v,x,y,angle,flip){const _cp=clipPush();if(typeof v==='number')v=String(v);const r=parseSpriteRef(v);if(r){drawInternalSpriteRuntime(r,x,y,1,1,angle,!!flip);clipPop(_cp);return;}if(isImageLike(v)){clipPop(_cp);return;}clipPop(_cp);}function animate(ref,x,y,speed){const _cp=clipPush();const s=String(ref||'').trim();const m=s.match(/^(\d+)/);const base=m?parseInt(m[1],10):(typeof ref==='number'?ref:NaN);if(!Number.isFinite(base)){spr(ref,x,y);clipPop(_cp);return;}const folder=projectRef.spriteFolders[base];if(!folder||!folder.frames||!folder.frames.length){spr(ref,x,y);clipPop(_cp);return;}const spd=Math.max(0.01,Number(speed)||6);const idx=Math.floor((performance.now()/1000)*spd)%folder.frames.length;drawInternalSpriteRuntime({folder:base,frame:idx},x,y,1,1);clipPop(_cp);}",
 	    "function mget(x,y,l,m){x=Math.floor(Number(x)||0);y=Math.floor(Number(y)||0);l=l==null?0:l|0;m=m==null?0:m|0;const mapObj=projectRef.maps[m];if(!mapObj||x<0||y<0||x>=projectRef.project.map_w||y>=projectRef.project.map_h)return 0;const lay=mapObj.layers[l];return lay?lay.data[y][x]||0:0} function mset(x,y,tile,l,m){x|=0;y|=0;tile|=0;l=l==null?0:l|0;m=m==null?0:m|0;const mapObj=projectRef.maps[m];if(!mapObj||x<0||y<0||x>=projectRef.project.map_w||y>=projectRef.project.map_h)return;const lay=mapObj.layers[l];if(lay)lay.data[y][x]=tile}",
     "function fget(tile,flag){const d=projectRef.tileDefs[tile|0];return !!(d&&d.flags&&d.flags[flag|0])}function tileAt(x,y,l,m){return mget(Math.floor((Number(x)||0)/projectRef.project.tile_w),Math.floor((Number(y)||0)/projectRef.project.tile_h),l,m)}function solid(x,y,l,m){m=m==null?0:m|0;const mapObj=projectRef.maps[m];if(!mapObj)return false;if(l!=null)return fget(tileAt(x,y,l,m),0);for(let i=0;i<mapObj.layers.length;i++){const layer=mapObj.layers[i];if(!layer||layer.visible===false)continue;if(fget(tileAt(x,y,i,m),0))return true}return false}const wall=solid;",
-    "function pmap(mi,mx,my,sx0,sy0,mw,mh,sl,el){mi=mi==null?0:mi|0;const mapObj=projectRef.maps[mi];if(!mapObj)return;const totalLayers=mapObj.layers.length;mx=mx==null?0:mx|0;my=my==null?0:my|0;sx0=Number(sx0)||0;sy0=Number(sy0)||0;mw=mw==null?projectRef.project.map_w:mw|0;mh=mh==null?projectRef.project.map_h:mh|0;sl=sl==null?0:sl|0;el=el==null?Math.max(0,totalLayers-1):el|0;for(let li=sl;li<=el;li++){const layer=mapObj.layers[li];if(!layer||layer.visible===false)continue;for(let yy=0;yy<mh;yy++)for(let xx=0;xx<mw;xx++){const gx=mx+xx,gy=my+yy;if(gx<0||gy<0||gx>=projectRef.project.map_w||gy>=projectRef.project.map_h)continue;const tid=layer.data[gy][gx]||0,def=projectRef.tileDefs[tid];if(!tid||!def)continue;const wx=sx0+xx*projectRef.project.tile_w,wy=sy0+yy*projectRef.project.tile_h;const x0=sx(wx),y0=sy(wy),x1=sx(wx+projectRef.project.tile_w),y1=sy(wy+projectRef.project.tile_h);const tileW=Math.max(1,x1-x0),tileH=Math.max(1,y1-y0);if(def.bgEnabled!==false){ctx.fillStyle=def.bg||'#444';ctx.fillRect(x0,y0,tileW,tileH)}let sr=parseSpriteRef(def.source||'');if(def.animated){const folderIndex=resolveAnimatedTileFolderIndex(def,projectRef.spriteFolders),folder=folderIndex==null?null:projectRef.spriteFolders[folderIndex],speed=Math.max(0.1,Number(def.animSpeed)||6);if(folder&&folder.frames&&folder.frames.length)sr={folder:folderIndex,frame:Math.floor((performance.now()/1000)*speed)%folder.frames.length};}if(sr){const folder=projectRef.spriteFolders[sr.folder],sp=folder&&folder.frames[sr.frame];if(sp){drawInternalSpriteRuntime(sr,wx,wy,projectRef.project.tile_w/sp.w,projectRef.project.tile_h/sp.h);continue;}}}}}function map(mi,sx0,sy0,layer){mi=mi==null?0:mi|0;const mapObj=projectRef.maps[mi];if(!mapObj)return;const totalLayers=mapObj.layers.length;const sl=layer==null?0:layer|0;const el=layer==null?Math.max(0,totalLayers-1):sl;pmap(mi,0,0,sx0,sy0,projectRef.project.map_w,projectRef.project.map_h,sl,el)}",
+    "function pmap(mi,mx,my,sx0,sy0,mw,mh,sl,el){mi=mi==null?0:mi|0;const mapObj=projectRef.maps[mi];if(!mapObj)return;const totalLayers=mapObj.layers.length;mx=mx==null?0:mx|0;my=my==null?0:my|0;sx0=Number(sx0)||0;sy0=Number(sy0)||0;mw=mw==null?projectRef.project.map_w:mw|0;mh=mh==null?projectRef.project.map_h:mh|0;sl=sl==null?0:sl|0;el=el==null?Math.max(0,totalLayers-1):el|0;const [left,right]=visibleTileRange(sx(sx0),viewZoom*projectRef.project.tile_w,c.width,mw),[top,bottom]=visibleTileRange(sy(sy0),viewZoom*projectRef.project.tile_h,c.height,mh),animTime=performance.now();for(let li=Math.max(0,sl);li<=Math.min(totalLayers-1,el);li++){const layer=mapObj.layers[li];if(!layer||layer.visible===false)continue;for(let yy=top;yy<bottom;yy++)for(let xx=left;xx<right;xx++){const gx=mx+xx,gy=my+yy;if(gx<0||gy<0||gx>=projectRef.project.map_w||gy>=projectRef.project.map_h)continue;const tid=layer.data[gy][gx]||0,def=projectRef.tileDefs[tid];if(!tid||!def)continue;const wx=sx0+xx*projectRef.project.tile_w,wy=sy0+yy*projectRef.project.tile_h;const x0=sx(wx),y0=sy(wy),x1=sx(wx+projectRef.project.tile_w),y1=sy(wy+projectRef.project.tile_h);const tileW=Math.max(1,x1-x0),tileH=Math.max(1,y1-y0);if(def.bgEnabled!==false){ctx.fillStyle=def.bg||'#444';ctx.fillRect(x0,y0,tileW,tileH)}let sr=parseSpriteRef(def.source||'');if(def.animated){const folderIndex=resolveAnimatedTileFolderIndex(def,projectRef.spriteFolders),folder=folderIndex==null?null:projectRef.spriteFolders[folderIndex],speed=Math.max(0.1,Number(def.animSpeed)||6);if(folder&&folder.frames&&folder.frames.length)sr={folder:folderIndex,frame:Math.floor((animTime/1000)*speed)%folder.frames.length};}if(sr){const folder=projectRef.spriteFolders[sr.folder],sp=folder&&folder.frames[sr.frame];if(sp){drawInternalSpriteRuntime(sr,wx,wy,projectRef.project.tile_w/sp.w,projectRef.project.tile_h/sp.h);continue;}}}}}function map(mi,sx0,sy0,layer){mi=mi==null?0:mi|0;const mapObj=projectRef.maps[mi];if(!mapObj)return;const totalLayers=mapObj.layers.length;const sl=layer==null?0:layer|0;const el=layer==null?Math.max(0,totalLayers-1):sl;pmap(mi,0,0,sx0,sy0,projectRef.project.map_w,projectRef.project.map_h,sl,el)}",
     "function attachJoy(root,knob,idx){const R=52,KR=21;function setKnob(nx,ny){knob.style.left='calc(50% + '+(nx*R)+'px)';knob.style.top='calc(50% + '+(ny*R)+'px)';knob.style.marginLeft='-'+KR+'px';knob.style.marginTop='-'+KR+'px';}function update(clientX,clientY){const rect=root.getBoundingClientRect();const cx=rect.left+rect.width/2,cy=rect.top+rect.height/2,dx=clientX-cx,dy=clientY-cy;const len=Math.hypot(dx,dy)||1,m=Math.min(R,len);input.joy[idx].x=clamp((dx/len)*(m/R),-1,1);input.joy[idx].y=clamp((dy/len)*(m/R),-1,1);setKnob(input.joy[idx].x,input.joy[idx].y);}function up(){input.joy[idx].down=false;input.joy[idx].x=0;input.joy[idx].y=0;setKnob(0,0)}root.addEventListener('pointerdown',e=>{root.setPointerCapture(e.pointerId);input.joy[idx].down=true;update(e.clientX,e.clientY);e.preventDefault()});root.addEventListener('pointermove',e=>{if(!input.joy[idx].down)return;update(e.clientX,e.clientY);e.preventDefault()});['pointerup','pointercancel','pointerleave','lostpointercapture'].forEach(type=>root.addEventListener(type,e=>{up();e.preventDefault()}));setKnob(0,0);return{reset:up}}",
     "function syncLeftMovementInput(){const mode=(projectRef.settings&&projectRef.settings.movementInput)==='dpad'?'dpad':'left_joystick';if(mode!=='dpad')return;input.joy[0].x=(input.btnDpad[3]?1:0)-(input.btnDpad[2]?1:0);input.joy[0].y=(input.btnDpad[1]?1:0)-(input.btnDpad[0]?1:0)}",
     "const leftJoy=attachJoy(document.getElementById('joyL'),document.getElementById('knobL'),0),rightJoy=attachJoy(document.getElementById('joyR'),document.getElementById('knobR'),1);document.querySelectorAll('.symbtn').forEach(btn=>{const id=(+btn.dataset.btn)-4;btn.addEventListener('pointerdown',e=>{btn.setPointerCapture(e.pointerId);setBtnSource('btnFace',id,true);e.preventDefault()});['pointerup','pointercancel','lostpointercapture'].forEach(type=>btn.addEventListener(type,e=>{setBtnSource('btnFace',id,false);e.preventDefault()}))});document.querySelectorAll('.sysbtn').forEach(btn=>{const id=Math.max(0,Math.min(3,(+btn.dataset.btn)-8));btn.addEventListener('pointerdown',e=>{btn.setPointerCapture(e.pointerId);setBtnSource('btnSystem',id,true);e.preventDefault()});['pointerup','pointercancel','lostpointercapture'].forEach(type=>btn.addEventListener(type,e=>{setBtnSource('btnSystem',id,false);e.preventDefault()}))});document.querySelectorAll('.dpadBtn').forEach(btn=>{const id=+btn.dataset.dpadBtn;btn.addEventListener('pointerdown',e=>{btn.setPointerCapture(e.pointerId);setBtnSource('btnDpad',id,true);e.preventDefault()});['pointerup','pointercancel','lostpointercapture'].forEach(type=>btn.addEventListener(type,e=>{setBtnSource('btnDpad',id,false);e.preventDefault()}))});['pointerdown','pointermove'].forEach(type=>c.addEventListener(type,e=>{updateMouse(e,false);if(type==='pointerdown'){try{c.setPointerCapture(e.pointerId)}catch{}}if(type==='pointerdown'||e.pointerType==='touch')e.preventDefault()},{passive:false}));['pointerup','pointercancel','lostpointercapture'].forEach(type=>c.addEventListener(type,e=>{updateMouse(e,true);e.preventDefault()},{passive:false}));c.addEventListener('contextmenu',e=>e.preventDefault());function normalizeKeyName(value){const s=String(value??'').trim().toLowerCase();if(!s)return '';const aliases={spacebar:'space',' ':'space',esc:'escape',return:'enter',ctrl:'ctrl',control:'ctrl',left:'left',right:'right',up:'up',down:'down'};return aliases[s]||s}function eventKeyNames(e){const names=new Set();const key=normalizeKeyName(e.key);if(key)names.add(key);const code=String(e.code||'');if(/^Key[A-Z]$/.test(code))names.add(code.slice(3).toLowerCase());else if(/^Digit\\d$/.test(code))names.add(code.slice(5));else if(/^Numpad\\d$/.test(code))names.add(code.slice(6));const codeMap={Space:['space'],Tab:['tab'],Enter:['enter'],Escape:['escape'],Backspace:['backspace'],Delete:['delete'],Insert:['insert'],Home:['home'],End:['end'],PageUp:['pageup'],PageDown:['pagedown'],ArrowUp:['up'],ArrowDown:['down'],ArrowLeft:['left'],ArrowRight:['right'],Minus:['-'],Equal:['='],BracketLeft:['['],BracketRight:[']'],Backslash:['\\\\'],Semicolon:[';'],Quote:[\"'\"],Comma:[','],Period:['.'],Slash:['/'],Backquote:['`'],ControlLeft:['lctrl','ctrl'],ControlRight:['rctrl','ctrl'],ShiftLeft:['lshift','shift'],ShiftRight:['rshift','shift'],AltLeft:['lalt','alt'],AltRight:['ralt','alt'],MetaLeft:['lmeta','meta'],MetaRight:['rmeta','meta']};(codeMap[code]||[]).forEach(name=>names.add(name));if(/^F\\d{1,2}$/.test(code))names.add(code.toLowerCase());return names}function shouldCaptureKeyboard(e){const target=e.target;if(target&&target.isContentEditable)return false;const tag=target&&target.tagName;return tag!=='INPUT'&&tag!=='TEXTAREA'&&tag!=='SELECT'}const movementKeyMap={ArrowUp:0,KeyW:0,ArrowDown:1,KeyS:1,ArrowLeft:2,KeyA:2,ArrowRight:3,KeyD:3},actionKeyMap={KeyZ:0,KeyX:1,KeyC:2,KeyV:3};window.addEventListener('keydown',e=>{if(!shouldCaptureKeyboard(e))return;eventKeyNames(e).forEach(name=>keyDown.add(name));if(!e.repeat)eventKeyNames(e).forEach(name=>keyPressed.add(name));if(projectRef.settings&&projectRef.settings.touchOnly)return;const moveKey=movementKeyMap[e.code],actionKey=actionKeyMap[e.code];if(moveKey!=null){setBtnSource('btnDpad',moveKey,true);e.preventDefault()}if(actionKey!=null){setBtnSource('btnFace',actionKey,true);e.preventDefault()}},{passive:false});window.addEventListener('keyup',e=>{if(!shouldCaptureKeyboard(e))return;eventKeyNames(e).forEach(name=>keyDown.delete(name));if(projectRef.settings&&projectRef.settings.touchOnly)return;const moveKey=movementKeyMap[e.code],actionKey=actionKeyMap[e.code];if(moveKey!=null){setBtnSource('btnDpad',moveKey,false);e.preventDefault()}if(actionKey!=null){setBtnSource('btnFace',actionKey,false);e.preventDefault()}},{passive:false});window.addEventListener('blur',()=>{input.btnDpad.fill(0);input.btnFace.fill(0);input.btnSystem.fill(0);input.btn.fill(0);input.btnPrev.fill(0);input.btnp.fill(0);input.mouse.buttons=0;input.mouse.pressed=0;input.mouse.pointers.clear();keyDown.clear();keyPressed.clear();leftJoy.reset();rightJoy.reset();syncLeftMovementInput()});applyInputModeUI();",
@@ -9269,7 +9421,8 @@ function setView(name){
   }
   const leavingMusicEditor=previousView==="music" && name!=="music";
   state.activeView=name;
-  $("runtimeVarsPanel")?.classList.toggle('runtimeVarsPanelAway', name!=="runtime");
+  $('runtimeVarsPanel')?.classList.toggle('runtimeVarsPanelAway', name!=='runtime');
+  runtime?.setProfilerPanelOpen?.(name==='runtime' && $('runtimeVarsPanel').classList.contains('show') && $('runtimeProfileBtn').getAttribute('aria-pressed')==='true');
   if((leavingRuntime && !leavingRuntimeWithInspectorPause && !leavingRuntimeWithInspectorActive) || leavingMusicEditor){
     stopMusicPlayback({suppressCurrent:leavingRuntime});
   }
@@ -9300,6 +9453,7 @@ function setView(name){
     });
   }
   if(name==="runtime"){
+    flushMapSync();
     updateRuntimePausePlaceholder();
     $("runtimeStartOverlay")?.classList.toggle("hidden", runtimeStarted);
     runtime?.setActive?.(runtimeStarted);
@@ -9775,7 +9929,7 @@ function ensureSpriteCanvasReadyForInput(){
   return canvas.width>0 && canvas.height>0 && wrap.clientWidth>0 && wrap.clientHeight>0;
 }
 function drawSpriteEditor(){
-  ensureProjectData();
+  if(!state.appProject?.spriteFolders?.[state.currentSpriteIndex]?.frames?.[state.currentSpriteFrame]) ensureProjectData();
   const canvas=$("spriteCanvas"), ctx=canvas.getContext('2d');
   const metrics=getSpriteCanvasMetrics();
   ensureSpriteViewInitialized(metrics);
@@ -9866,6 +10020,8 @@ function drawSpriteAnimPreview(){
   const frameCount=folder.frames.length||1;
   let fi=state.currentSpriteFrame;
   if(state.spriteAnimPlaying) fi=Math.floor((performance.now()/1000)*Math.max(1,state.spriteAnimSpeed||6))%frameCount;
+  previewFrame=fi;
+  scheduleEditorAnimation();
   const s=folder.frames[fi]; if(!s) return;
   const scale=Math.max(1,Math.floor(Math.min(c.width/s.w,c.height/s.h)));
   const ox=Math.floor((c.width-s.w*scale)/2), oy=Math.floor((c.height-s.h*scale)/2);
@@ -10094,10 +10250,10 @@ function drawInternalSpriteToCtx(ctx, spriteRef, x, y, w, h){
   return true;
 }
 function getPreviewImg(file){ if(!file||isEmojiLike(file)||parseSpriteRef(file)) return null; if(!previewImages[file]){ const img=new Image(); img.src=file; previewImages[file]=img; } return previewImages[file]; }
-function getEditorTileCanvas(def,w,h,id,showId=true){
+function getEditorTileCanvas(def,w,h,id,showId=true,time=getMapAnimationTimeMs()){
   let source=String(def.source||"").trim();
   let spriteRef=parseSpriteRef(source);
-  if(def.animated){ const animatedRef=getAnimatedTileFrame(def, getMapAnimationTimeMs()); if(animatedRef){ source=`${animatedRef.folder}${String.fromCharCode(97+animatedRef.frame)}`; spriteRef=animatedRef; } }
+  if(def.animated){ const animatedRef=getAnimatedTileFrame(def,time); if(animatedRef){ source=`${animatedRef.folder}${String.fromCharCode(97+animatedRef.frame)}`; spriteRef=animatedRef; } }
   const key=`${id}:${w}x${h}:${showId?1:0}:${source}:${def.bg||''}:${def.bgEnabled===false?0:1}:${def.animated?1:0}:${resolveAnimatedTileFolderIndex(def)??''}:${Number(def.animSpeed)||0}`;
   if(editorRenderCache.tiles.has(key)) return editorRenderCache.tiles.get(key);
   const canvas=makeCanvas(w,h), tileCtx=canvas.getContext('2d');
@@ -10215,6 +10371,7 @@ function clearMapSlot(index){
   if(!mapObj) return;
   if(!confirm(`Clear map ${index}?`)) return;
   const empty=makeEmptyMap(mapObj.name||'', state.appProject.project.map_w, state.appProject.project.map_h);
+  if(state.currentMapIndex===index) resetMapHistory();
   mapObj.layers=empty.layers;
   if(state.currentMapIndex===index){
     state.currentLayerIndex=0;
@@ -10265,32 +10422,43 @@ function clearCurrentMapLayer(){
   runtime.syncProject(state.appProject);
 }
 function drawMapEditor(){
-  ensureProjectData();
+  if(!state.appProject?.maps?.[state.currentMapIndex]?.layers?.length) ensureProjectData();
+  visibleAnimations.clear();
   const mapObj=currentMap(), canvas=$("mapCanvas"), ctx=canvas.getContext('2d');
   const wrap=$("mapCanvasWrap");
   const tw=state.appProject.project.tile_w, th=state.appProject.project.tile_h, mw=state.appProject.project.map_w, mh=state.appProject.project.map_h;
   const animTime=getMapAnimationTimeMs();
   const wrapW=Math.max(1,wrap?.clientWidth||mw*tw);
   const wrapH=Math.max(1,wrap?.clientHeight||mh*th);
-  canvas.width=wrapW; canvas.height=wrapH;
+  if(canvas.width!==wrapW) canvas.width=wrapW;
+  if(canvas.height!==wrapH) canvas.height=wrapH;
   const z=state.mapZoom||1, ox=state.mapOffsetX||0, oy=state.mapOffsetY||0;
   canvas.style.transformOrigin="";
   canvas.style.transform="";
   ctx.clearRect(0,0,canvas.width,canvas.height);
   ctx.save();
   ctx.setTransform(z,0,0,z,ox,oy);
+  const [left,right]=visibleTileRange(ox,tw*z,wrapW,mw);
+  const [top,bottom]=visibleTileRange(oy,th*z,wrapH,mh);
+  const tiles=new Map();
   for(const layer of mapObj.layers){
     if(layer.visible===false) continue;
-    for(let y=0;y<mh;y++) for(let x=0;x<mw;x++){
-      const tid=layer.data[y][x]||0, def=state.appProject.tileDefs[tid];
-      if(!tid||!def) continue;
-      const animatedRef=getAnimatedTileFrame(def, animTime);
-      if(animatedRef){
-        const temp={...def,source:`${animatedRef.folder}${String.fromCharCode(97+animatedRef.frame)}`};
-        drawTileThumb(ctx,temp,x*tw,y*th,tw,th,tid,false);
-      }else drawTileThumb(ctx,def,x*tw,y*th,tw,th,tid,false);
+    for(let y=top;y<bottom;y++) for(let x=left;x<right;x++){
+      const tid=layer.data[y][x];
+      if(!tid) continue;
+      let tile=tiles.get(tid);
+      if(!tile){
+        const def=state.appProject.tileDefs[tid];
+        if(!def) continue;
+        const ref=getAnimatedTileFrame(def,animTime);
+        if(ref && state.appProject.spriteFolders[ref.folder].frames.length>1) visibleAnimations.set(def,ref.frame);
+        tile=getEditorTileCanvas(def,tw,th,tid,false,animTime);
+        tiles.set(tid,tile);
+      }
+      ctx.drawImage(tile,x*tw,y*th,tw,th);
     }
   }
+  scheduleEditorAnimation();
   if(state.mapSelection.layerIndex===state.currentLayerIndex && state.mapSelection.cells.length){
     const isDark=document.body.classList.contains("dark-mode");
     ctx.fillStyle=isDark?'rgba(164,201,255,.28)':'rgba(179,31,36,.2)';
@@ -10336,14 +10504,14 @@ function drawMapEditor(){
     ctx.save();
     ctx.strokeStyle=lineColor;
     ctx.lineWidth=1;
-    for(let gx=0;gx<=mw;gx++){
+    for(let gx=left;gx<=right;gx++){
       const x=Math.round(mapLeft+(gx*tw*z))+0.5;
       ctx.beginPath();
       ctx.moveTo(x,mapTop);
       ctx.lineTo(x,mapBottom);
       ctx.stroke();
     }
-    for(let gy=0;gy<=mh;gy++){
+    for(let gy=top;gy<=bottom;gy++){
       const y=Math.round(mapTop+(gy*th*z))+0.5;
       ctx.beginPath();
       ctx.moveTo(mapLeft,y);
@@ -10365,8 +10533,17 @@ function requestMapEditorDraw(){
     drawMapEditor();
   });
 }
-function scheduleProjectSync(){ clearTimeout(mapSyncTimer); mapSyncTimer=setTimeout(()=>{ try{ runtime&&runtime.syncProject(state.appProject); }catch{} }, 80); }
-function floodFillMap(tx,ty,target,replacement){ if(target===replacement) return; const lay=currentLayers()[state.currentLayerIndex]; const mw=state.appProject.project.map_w, mh=state.appProject.project.map_h; const stack=[[tx,ty]]; while(stack.length){ const [x,y]=stack.pop(); if(x<0||y<0||x>=mw||y>=mh) continue; if(lay.data[y][x]!==target) continue; lay.data[y][x]=replacement; stack.push([x+1,y],[x-1,y],[x,y+1],[x,y-1]); } }
+let mapSyncPending=false;
+function flushMapSync(){
+  clearTimeout(mapSyncTimer);
+  if(mapSyncPending) runtime.syncProject(state.appProject);
+}
+function scheduleProjectSync(){
+  mapSyncPending=true;
+  clearTimeout(mapSyncTimer);
+  if(runtimeStarted) mapSyncTimer=setTimeout(flushMapSync,80);
+}
+function floodFillMap(tx,ty,target,replacement){ if(target===replacement) return; const lay=currentLayers()[state.currentLayerIndex]; const mw=state.appProject.project.map_w, mh=state.appProject.project.map_h; const stack=[[tx,ty]]; while(stack.length){ const [x,y]=stack.pop(); if(x<0||y<0||x>=mw||y>=mh) continue; if(lay.data[y][x]!==target) continue; paintMapPoint(x,y,replacement,lay); stack.push([x+1,y],[x-1,y],[x,y+1],[x,y-1]); } }
 function mapCoordsFromEvent(e){ const wrap=$("mapCanvasWrap"); const z=state.mapZoom||1, ox=state.mapOffsetX||0, oy=state.mapOffsetY||0; const tw=state.appProject.project.tile_w, th=state.appProject.project.tile_h; const rect=wrap.getBoundingClientRect(); const lx=(e.clientX-rect.left-ox)/z, ly=(e.clientY-rect.top-oy)/z; return {tx:Math.floor(lx/tw), ty:Math.floor(ly/th)}; }
 function clearMapSelection(){ state.mapSelection.layerIndex=-1; state.mapSelection.cells=[]; state.mapSelection.lastCell=null; }
 function getMapSelectionKey(tx,ty){ return `${tx},${ty}`; }
@@ -10391,29 +10568,33 @@ function updateMapSelectionFromRange(a,b,baseCells=[]){
 }
 function deleteMapSelection(){
   if(state.mapSelection.layerIndex!==state.currentLayerIndex || !state.mapSelection.cells.length) return;
-  pushMapHistory();
+  beginMapStroke();
   const lay=currentLayers()[state.currentLayerIndex];
   let changed=false;
   for(const cell of state.mapSelection.cells){
     if(!lay.data[cell.ty] || lay.data[cell.ty][cell.tx]==null) continue;
-    if(lay.data[cell.ty][cell.tx]!==0){ lay.data[cell.ty][cell.tx]=0; changed=true; }
+    if(paintMapPoint(cell.tx,cell.ty,0,lay)) changed=true;
   }
+  finishMapStroke();
   if(changed){ drawMapEditor(); scheduleProjectSync(); }
-  else if(mapHistory.undo.length) mapHistory.undo.pop();
 }
 function combineMapSelection(){
   if(state.mapSelection.layerIndex!==state.currentLayerIndex || !state.mapSelection.cells.length) return;
-  pushMapHistory();
+  beginMapStroke();
   const lay=currentLayers()[state.currentLayerIndex];
   let changed=false;
   for(const cell of state.mapSelection.cells){
     if(!lay.data[cell.ty] || lay.data[cell.ty][cell.tx]==null) continue;
-    if(lay.data[cell.ty][cell.tx]!==state.selectedTileId){ lay.data[cell.ty][cell.tx]=state.selectedTileId; changed=true; }
+    if(paintMapPoint(cell.tx,cell.ty,state.selectedTileId,lay)) changed=true;
   }
+  finishMapStroke();
   if(changed){ drawMapEditor(); scheduleProjectSync(); }
-  else if(mapHistory.undo.length) mapHistory.undo.pop();
 }
-function paintMapPoint(tx,ty,tileId=state.selectedTileId,lay=currentLayers()[state.currentLayerIndex]){ if(tx<0||ty<0||tx>=state.appProject.project.map_w||ty>=state.appProject.project.map_h) return false; if(lay.data[ty][tx]===tileId) return false; lay.data[ty][tx]=tileId; return true; }
+function paintMapPoint(tx,ty,tileId=state.selectedTileId,lay=currentLayers()[state.currentLayerIndex]){ if(tx<0||ty<0||tx>=state.appProject.project.map_w||ty>=state.appProject.project.map_h) return false; if(lay.data[ty][tx]===tileId) return false;
+  if(mapStroke && !mapStroke.rows.has(ty)) mapStroke.rows.set(ty,lay.data[ty].slice());
+  lay.data[ty][tx]=tileId;
+  return true;
+}
 function paintMapAtEvent(e,lastPoint,mode='paint'){
   const {tx,ty}=mapCoordsFromEvent(e);
   if(tx<0||ty<0||tx>=state.appProject.project.map_w||ty>=state.appProject.project.map_h) return {tx,ty};
@@ -10438,7 +10619,7 @@ function paintMapRect(start,end,filled){
   const lay=currentLayers()[state.currentLayerIndex];
   const tileId=state.selectedTileId;
   let changed=false;
-  forEachShapePoint('rect',{x:start.tx,y:start.ty},{x:end.tx,y:end.ty},filled,(x,y)=>{ if(!lay.data[y]||lay.data[y][x]==null) return; if(lay.data[y][x]!==tileId){ lay.data[y][x]=tileId; changed=true; } });
+  forEachShapePoint('rect',{x:start.tx,y:start.ty},{x:end.tx,y:end.ty},filled,(x,y)=>{ if(!lay.data[y]||lay.data[y][x]==null) return; if(paintMapPoint(x,y,tileId,lay)) changed=true; });
   if(changed){ drawMapEditor(); scheduleProjectSync(); }
   return changed;
 }
@@ -10447,7 +10628,7 @@ function paintMapLine(start,end){
   const lay=currentLayers()[state.currentLayerIndex];
   const tileId=state.selectedTileId;
   let changed=false;
-  forEachShapePoint('line',{x:start.tx,y:start.ty},{x:end.tx,y:end.ty},false,(x,y)=>{ if(!lay.data[y]||lay.data[y][x]==null) return; if(lay.data[y][x]!==tileId){ lay.data[y][x]=tileId; changed=true; } });
+  forEachShapePoint('line',{x:start.tx,y:start.ty},{x:end.tx,y:end.ty},false,(x,y)=>{ if(!lay.data[y]||lay.data[y][x]==null) return; if(paintMapPoint(x,y,tileId,lay)) changed=true; });
   if(changed){ drawMapEditor(); scheduleProjectSync(); }
   return changed;
 }
@@ -10456,7 +10637,7 @@ function paintMapCircle(start,end,filled){
   const lay=currentLayers()[state.currentLayerIndex];
   const tileId=state.selectedTileId;
   let changed=false;
-  forEachShapePoint('circ',{x:start.tx,y:start.ty},{x:end.tx,y:end.ty},filled,(x,y)=>{ if(!lay.data[y]||lay.data[y][x]==null) return; if(lay.data[y][x]!==tileId){ lay.data[y][x]=tileId; changed=true; } });
+  forEachShapePoint('circ',{x:start.tx,y:start.ty},{x:end.tx,y:end.ty},filled,(x,y)=>{ if(!lay.data[y]||lay.data[y][x]==null) return; if(paintMapPoint(x,y,tileId,lay)) changed=true; });
   if(changed){ drawMapEditor(); scheduleProjectSync(); }
   return changed;
 }
@@ -10873,7 +11054,7 @@ function makeRuntime(){
     hd_4x:{w:1920,h:1080},
     mobile_fullscreen:{w:270,h:480}
   };
-  const canvas=$("screen"), stage=canvas.parentElement, ctx=canvas.getContext('2d'); let GAME_W=RESOLUTION_PRESETS.normal.w, GAME_H=RESOLUTION_PRESETS.normal.h; ctx.imageSmoothingEnabled=false; const assets={}, spriteCache=new Map(), tileCache=new Map(); let projectRef=defaultProject(), L=null, lastCode="", pendingCode="", rebuildTimer=0, builtOk=false, runtimeActivityClock=0; const runtimeActivity=new Map(), runtimeSnapshots=new Map();
+  const canvas=$("screen"), stage=canvas.parentElement, ctx=canvas.getContext('2d'); let GAME_W=RESOLUTION_PRESETS.normal.w, GAME_H=RESOLUTION_PRESETS.normal.h; ctx.imageSmoothingEnabled=false; const assets={}, spriteCache=new Map(), tileCache=createCanvasCache(); let projectRef=defaultProject(), L=null, lastCode="", pendingCode="", rebuildTimer=0, builtOk=false, runtimeActivityClock=0; const runtimeActivity=new Map(), runtimeSnapshots=new Map();
   const profilerStats=new Map(); let profilerStack=[], profilerEnabled=false, profilerPanelOpen=false;
   const runtimeFrameSamples=[]; let lastRuntimeFrameAt=0;
   let hasStarted=false, pendingRunMode='load', runtimeActive=false, runtimePaused=false;
@@ -11600,9 +11781,16 @@ function makeRuntime(){
     }
     addInspectorObject({key,kind,label:`${kind}${displayText?`: ${displayText}`:''}`,shape:isCircle?'circle':'rect',priority:kind==='arrange'?3:5,x,y,w,h,r:isCircle?r:0,canResize:true,text:displayText,colors});
   }
-  function inspectorBeginFrame(){ inspectorCaptureMode='frame'; inspectorSeq={}; inspectorOrder=0; inspectorObjects=(inspectorEnabled && state.activeView==='runtime') ? inspectorStaticObjects.map(obj=>{ const next={...obj,order:++inspectorOrder}; next.screen=worldToScreenRect(next); return next; }) : []; }
+  let needsSource=false;
+  function updateSourceTracking(){
+    // Print and sprite overrides may use source-line keys even when the inspector is closed.
+    needsSource=inspectorEnabled || Object.keys(layoutOverrides).length>0 || Object.keys(inspectorCodeOverrides).length>0;
+  }
+  function inspectorBeginFrame(){
+    updateSourceTracking();
+    inspectorCaptureMode='frame'; inspectorSeq={}; inspectorOrder=0; inspectorObjects=(inspectorEnabled && state.activeView==='runtime') ? inspectorStaticObjects.map(obj=>{ const next={...obj,order:++inspectorOrder}; next.screen=worldToScreenRect(next); return next; }) : []; }
   function inspectorBeginStaticCapture(){ inspectorCaptureMode='static'; inspectorStaticObjects=[]; inspectorSeq={}; inspectorOrder=0; }
-  function inspectorEndStaticCapture(){ inspectorCaptureMode='frame'; inspectorSeq={}; inspectorOrder=0; }
+  function inspectorEndStaticCapture(){ updateSourceTracking(); inspectorCaptureMode='frame'; inspectorSeq={}; inspectorOrder=0; }
   const hitInspectorObject=(obj,point)=>{
     const s=obj.screen||worldToScreenRect(obj), px=point.x, py=point.y;
     if(obj.shape==='circle') return Math.hypot(px-s.cx,py-s.cy)<=s.r+5;
@@ -11778,16 +11966,17 @@ function makeRuntime(){
   function positionInspectorOverlay(){
     ensureInspectorOverlay();
     const stageRect=stage.getBoundingClientRect(), canvasRect=canvas.getBoundingClientRect();
-    inspectorCanvas.width=GAME_W;
-    inspectorCanvas.height=GAME_H;
+    if(inspectorCanvas.width!==GAME_W) inspectorCanvas.width=GAME_W;
+    if(inspectorCanvas.height!==GAME_H) inspectorCanvas.height=GAME_H;
     inspectorCanvas.style.left=`${Math.round(canvasRect.left-stageRect.left)}px`;
     inspectorCanvas.style.top=`${Math.round(canvasRect.top-stageRect.top)}px`;
     inspectorCanvas.style.width=`${Math.round(canvasRect.width)}px`;
     inspectorCanvas.style.height=`${Math.round(canvasRect.height)}px`;
   }
   function renderInspectorOverlay(){
+    if(!inspectorEnabled && !inspectorCanvas) return;
     ensureInspectorOverlay();
-    positionInspectorOverlay();
+    if(inspectorEnabled && state.activeView==='runtime') positionInspectorOverlay();
     inspectorCanvas.classList.toggle('active', inspectorEnabled && state.activeView==='runtime');
     if(!inspectorEnabled || state.activeView!=='runtime'){
       inspectorCtx?.clearRect(0,0,inspectorCanvas.width,inspectorCanvas.height);
@@ -11874,11 +12063,11 @@ function makeRuntime(){
     return inspectorEnabled;
   }
   function inspectorFinishFrame(){
-    if(inspectorEnabled){
+    if(inspectorEnabled && state.activeView==='runtime'){
       if(inspectorSelected) inspectorSelected=inspectorObjects.find(obj=>obj.key===inspectorSelected.key)||inspectorSelected;
       if(inspectorHover) inspectorHover=inspectorObjects.find(obj=>obj.key===inspectorHover.key)||inspectorHover;
       renderInspectorOverlay();
-    }else if(inspectorCanvas){
+    }else if(inspectorCanvas?.classList.contains('active')){
       renderInspectorOverlay();
     }
   }
@@ -12192,11 +12381,11 @@ function makeRuntime(){
     ctx.restore();
     return true;
   }
-  const runtimeSpriteCache=new Map();
+  const runtimeSpriteCache=createCanvasCache();
   function spriteRuntimeCacheKey(ref,w=null,h=null){
     const r=(typeof ref==='object')?ref:parseSpriteRef(ref);
     if(!r) return null;
-    return `${r.folder}:${r.frame}:${w||0}x${h||0}:${palVersion}`;
+    return `${r.folder}:${r.frame}:${w||0}x${h||0}:${palCacheKey()}`;
   }
   function getRuntimeSpriteCanvas(ref,w=null,h=null){
     const r=(typeof ref==='object')?ref:parseSpriteRef(ref);
@@ -12220,14 +12409,46 @@ function makeRuntime(){
     if(cacheKey) runtimeSpriteCache.set(cacheKey,spriteCanvas);
     return spriteCanvas;
   }
-  function palCacheKey(){ return String(palVersion); }
+  let signatureVersion=-1,signature='';
+  function palCacheKey(){
+    if(signatureVersion!==palVersion){
+      signature=paletteSignature(palIndexRemap,palColorRemap);
+      signatureVersion=palVersion;
+    }
+    return signature;
+  }
   function percentScale(value){ const n=Number(value); if(!Number.isFinite(n)||n===0) return 1; if(n>0) return Math.max(0.001,1+(n*0.09)); return Math.max(0.001,1+(n/100)); }
   function spr(fileOrIndex,x,y,flip=false){ const _cp=clipPush(); const s=String(fileOrIndex??'').trim(); const sourceInfo=luaCallerSourceInfo(2); const sourceVars={source:fileOrIndex,x:Number(x)||0,y:Number(y)||0,flip:!!flip}; const sourceArgMap={source:1,x:2,y:3,flip:4}; const sourceCallNames=['spr']; const ref=(typeof fileOrIndex==='number'&&Number.isFinite(fileOrIndex))?{folder:fileOrIndex|0,frame:0}:parseSpriteRef(s); if(ref){ const folder=projectRef.spriteFolders[ref.folder], sp=folder&&folder.frames[ref.frame]; if(sp){ const inspect=inspectorPrepareSprite('spr',fileOrIndex,Number(x)||0,Number(y)||0,sp.w,sp.h,{sourceInfo,flip,sourceVars,sourceArgMap,sourceCallNames}); drawInternalSpriteRuntime(ref,inspect.x,inspect.y,inspect.w/Math.max(1,sp.w),inspect.h/Math.max(1,sp.h),0,inspect.flip); inspectorRecordSprite(inspect); } clipPop(_cp); return; } if(isImageLike(s)){ const a=getImg(s); if(a&&a.loaded){ const inspect=inspectorPrepareSprite('spr',s,Number(x)||0,Number(y)||0,a.img.width,a.img.height,{sourceInfo,flip,sourceVars:{...sourceVars,source:s},sourceArgMap,sourceCallNames}); drawImageRuntime(a.img,inspect.x,inspect.y,inspect.w/Math.max(1,a.img.width),inspect.h/Math.max(1,a.img.height),0,inspect.flip); inspectorRecordSprite(inspect); } clipPop(_cp); return; } clipPop(_cp); }
   function sspr(fileOrIndex,x,y,w,h,center=false,flip=false){ const _cp=clipPush(); const s=String(fileOrIndex??'').trim(); const sourceInfo=luaCallerSourceInfo(2); const sourceVars={source:fileOrIndex,x:Number(x)||0,y:Number(y)||0,'w%':Number(w)||0,'h%':Number(h)||0,center:!!center,flip:!!flip}; const sourceArgMap={source:1,x:2,y:3,'w%':4,'h%':5,center:6,flip:7}; const sourceCallNames=['sspr']; const ref=(typeof fileOrIndex==='number'&&Number.isFinite(fileOrIndex))?{folder:fileOrIndex|0,frame:0}:parseSpriteRef(s); if(ref){ const folder=projectRef.spriteFolders[ref.folder], sp=folder&&folder.frames[ref.frame]; if(sp){ const scaleX=percentScale(w), scaleY=percentScale(h); let dx=Number(x)||0, dy=Number(y)||0; const drawW=Math.max(1,sp.w*Math.abs(scaleX)); const drawH=Math.max(1,sp.h*Math.abs(scaleY)); if(center===true){ dx-=((drawW)-sp.w)/2; dy-=((drawH)-sp.h)/2; } const inspect=inspectorPrepareSprite('sspr',fileOrIndex,dx,dy,drawW,drawH,{sourceInfo,flip,sourceVars,sourceArgMap,sourceCallNames}); drawInternalSpriteRuntime(ref,inspect.x,inspect.y,inspect.w/Math.max(1,sp.w),inspect.h/Math.max(1,sp.h),0,inspect.flip); inspectorRecordSprite(inspect); } clipPop(_cp); return; } if(isImageLike(s)){ const a=getImg(s); if(a&&a.loaded){ const sxScale=Math.abs(percentScale(w)), syScale=Math.abs(percentScale(h)); const inspect=inspectorPrepareSprite('sspr',s,Number(x)||0,Number(y)||0,Math.max(1,a.img.width*sxScale),Math.max(1,a.img.height*syScale),{sourceInfo,flip,sourceVars:{...sourceVars,source:s},sourceArgMap,sourceCallNames}); drawImageRuntime(a.img,inspect.x,inspect.y,inspect.w/Math.max(1,a.img.width),inspect.h/Math.max(1,a.img.height),0,inspect.flip); inspectorRecordSprite(inspect); } clipPop(_cp); return; } clipPop(_cp); }
   function r_spr(fileOrIndex,x,y,angle,flip=false){ const _cp=clipPush(); const s=String(fileOrIndex??'').trim(); const sourceInfo=luaCallerSourceInfo(2); const sourceVars={source:fileOrIndex,x:Number(x)||0,y:Number(y)||0,angle:Number(angle)||0,flip:!!flip}; const sourceArgMap={source:1,x:2,y:3,angle:4,flip:5}; const sourceCallNames=['r_spr']; const ref=(typeof fileOrIndex==='number'&&Number.isFinite(fileOrIndex))?{folder:fileOrIndex|0,frame:0}:parseSpriteRef(s); if(ref){ const folder=projectRef.spriteFolders[ref.folder], sp=folder&&folder.frames[ref.frame]; if(sp){ const inspect=inspectorPrepareSprite('r_spr',fileOrIndex,Number(x)||0,Number(y)||0,sp.w,sp.h,{sourceInfo,flip,angle,sourceVars,sourceArgMap,sourceCallNames}); drawInternalSpriteRuntime(ref,inspect.x,inspect.y,inspect.w/Math.max(1,sp.w),inspect.h/Math.max(1,sp.h),inspect.angle,inspect.flip); inspectorRecordSprite(inspect); } clipPop(_cp); return; } if(isImageLike(s)){ const a=getImg(s); if(a&&a.loaded){ const inspect=inspectorPrepareSprite('r_spr',s,Number(x)||0,Number(y)||0,a.img.width,a.img.height,{sourceInfo,flip,angle,sourceVars:{...sourceVars,source:s},sourceArgMap,sourceCallNames}); drawImageRuntime(a.img,inspect.x,inspect.y,inspect.w/Math.max(1,a.img.width),inspect.h/Math.max(1,a.img.height),inspect.angle,inspect.flip); inspectorRecordSprite(inspect); } clipPop(_cp); return; } clipPop(_cp); }
   function animate(ref,x,y,speed){ const _cp=clipPush(); const s=String(ref||'').trim(); const sourceInfo=luaCallerSourceInfo(2); const sourceVars={source:ref,x:Number(x)||0,y:Number(y)||0,speed:Number(speed)||0}; const sourceArgMap={source:1,x:2,y:3,speed:4}; const sourceCallNames=['animate']; const m=s.match(/^(\d+)/); const base=m?parseInt(m[1],10):(typeof ref==='number'?ref:NaN); if(!Number.isFinite(base)){ spr(ref,x,y); clipPop(_cp); return; } const folder=projectRef.spriteFolders[base]; if(!folder||!folder.frames||!folder.frames.length){ spr(ref,x,y); clipPop(_cp); return; } const spd=Math.max(0.01,Number(speed)||6); const idx=Math.floor((performance.now()/1000)*spd)%folder.frames.length; const sp=folder.frames[idx]; if(sp){ const inspect=inspectorPrepareSprite('animate',ref,Number(x)||0,Number(y)||0,sp.w,sp.h,{sourceInfo,sourceVars,sourceArgMap,sourceCallNames}); drawInternalSpriteRuntime({folder:base,frame:idx},inspect.x,inspect.y,inspect.w/Math.max(1,sp.w),inspect.h/Math.max(1,sp.h),0,false); inspectorRecordSprite(inspect); } clipPop(_cp); }
-  function getRuntimeTileCanvas(def,w,h,id,showId=false){ const key=`${id}:${w}x${h}:${showId?1:0}:${String(def.source||'').trim()}:${def.bg||''}:${def.bgEnabled===false?0:1}:${def.animated?1:0}:${resolveAnimatedTileFolderIndex(def,projectRef.spriteFolders)??''}:${Number(def.animSpeed)||0}:${palCacheKey()}`; if(tileCache.has(key)) return tileCache.get(key); const tileCanvas=makeCanvas(w,h), tileCtx=tileCanvas.getContext('2d'); if(def.bgEnabled!==false){ tileCtx.fillStyle=def.bg||'#444'; tileCtx.fillRect(0,0,w,h); } const source=String(def.source||'').trim(); let spriteRef=parseSpriteRef(source); if(def.animated){ const folderIndex=resolveAnimatedTileFolderIndex(def,projectRef.spriteFolders); const folder=folderIndex==null?null:projectRef.spriteFolders[folderIndex]; const speed=Math.max(0.1,Number(def.animSpeed)||6); if(folder&&folder.frames&&folder.frames.length) spriteRef={folder:folderIndex,frame:Math.floor((performance.now()/1000)*speed)%folder.frames.length}; } if(spriteRef){ const spriteCanvas=getRuntimeSpriteCanvas(spriteRef); if(spriteCanvas) tileCtx.drawImage(spriteCanvas,0,0,w,h); } else if(isImageLike(source)){ const a=getImg(source); if(a&&a.loaded) tileCtx.drawImage(a.img,0,0,w,h); } if(showId){ tileCtx.fillStyle='rgba(255,255,255,.45)'; tileCtx.font='11px monospace'; tileCtx.textAlign='center'; tileCtx.textBaseline='middle'; tileCtx.fillText(String(id),w/2,h/2); } tileCache.set(key,tileCanvas); return tileCanvas; }
-  function drawTileRuntime(def,x,y,w,h,id,showId=false){ const x0=sx(x), y0=sy(y), x1=sx(x+w), y1=sy(y+h); ctx.drawImage(getRuntimeTileCanvas(def,w,h,id,showId),x0,y0,Math.max(1,x1-x0),Math.max(1,y1-y0)); }
+  function getRuntimeTileCanvas(def,w,h,id,time){
+    const source=String(def.source||'').trim();
+    let ref=parseSpriteRef(source);
+    if(def.animated){
+      const index=resolveAnimatedTileFolderIndex(def,projectRef.spriteFolders);
+      const folder=index==null?null:projectRef.spriteFolders[index];
+      if(folder?.frames?.length){
+        const frame=Math.floor(time/1000*Math.max(0.1,Number(def.animSpeed)||6))%folder.frames.length;
+        ref={folder:index,frame};
+      }
+    }
+    // Tile definitions are immutable in the runtime until syncProject clears the cache.
+    const key=`${id}:${w}x${h}:${ref?.frame??''}:${palCacheKey()}`;
+    if(tileCache.has(key)) return tileCache.get(key);
+    const tile=makeCanvas(w,h),tc=tile.getContext('2d');
+    if(def.bgEnabled!==false){ tc.fillStyle=def.bg||'#444'; tc.fillRect(0,0,w,h); }
+    if(ref){
+      const sprite=getRuntimeSpriteCanvas(ref);
+      if(sprite) tc.drawImage(sprite,0,0,w,h);
+    }else if(isImageLike(source)){
+      const asset=getImg(source);
+      if(!asset?.loaded) return tile;
+      tc.drawImage(asset.img,0,0,w,h);
+    }
+    tileCache.set(key,tile);
+    return tile;
+  }
   function mget(x,y,layer,mapIndex){ x=Math.floor(Number(x)||0);y=Math.floor(Number(y)||0);layer=layer==null?0:layer|0;mapIndex=mapIndex==null?0:mapIndex|0; if(x<0||y<0||x>=projectRef.project.map_w||y>=projectRef.project.map_h) return 0; const mapObj=projectRef.maps[mapIndex]; if(!mapObj) return 0; const lay=mapObj.layers[layer]; if(!lay) return 0; return lay.data[y][x]||0; }
   function mset(x,y,tile,layer,mapIndex){ x|=0;y|=0;tile|=0;layer=layer==null?0:layer|0;mapIndex=mapIndex==null?0:mapIndex|0; if(x<0||y<0||x>=projectRef.project.map_w||y>=projectRef.project.map_h) return; const mapObj=projectRef.maps[mapIndex]; if(!mapObj) return; const lay=mapObj.layers[layer]; if(!lay) return; lay.data[y][x]=tile; }
   function fget(tile,flag){ tile|=0;flag|=0; const def=projectRef.tileDefs[tile]; if(!def||!def.flags) return false; return !!def.flags[flag]; }
@@ -12251,7 +12472,27 @@ function makeRuntime(){
     if(!mapObj) return;
     const totalLayers=mapObj.layers.length;
     mx=mx==null?0:mx|0; my=my==null?0:my|0; sx0=Number(sx0)||0; sy0=Number(sy0)||0; mw=mw==null?projectRef.project.map_w:mw|0; mh=mh==null?projectRef.project.map_h:mh|0; startLayer=startLayer==null?0:startLayer|0; endLayer=endLayer==null?Math.max(0,totalLayers-1):endLayer|0;
-    for(let li=startLayer;li<=endLayer;li++){ const layer=mapObj.layers[li]; if(!layer||layer.visible===false) continue; for(let yy=0;yy<mh;yy++) for(let xx=0;xx<mw;xx++){ const gx=mx+xx, gy=my+yy; if(gx<0||gy<0||gx>=projectRef.project.map_w||gy>=projectRef.project.map_h) continue; const tid=layer.data[gy][gx]||0, def=projectRef.tileDefs[tid]; if(!tid||!def) continue; const wx=sx0+xx*projectRef.project.tile_w, wy=sy0+yy*projectRef.project.tile_h; if(def.animated){ const folderIndex=resolveAnimatedTileFolderIndex(def,projectRef.spriteFolders), folder=folderIndex==null?null:projectRef.spriteFolders[folderIndex], speed=Math.max(0.1,Number(def.animSpeed)||6); if(folder&&folder.frames&&folder.frames.length){ const frame=Math.floor((performance.now()/1000)*speed)%folder.frames.length; drawTileRuntime({...def,source:`${folderIndex}${String.fromCharCode(97+frame)}`},wx,wy,projectRef.project.tile_w,projectRef.project.tile_h,tid,false); continue; } } drawTileRuntime(def,wx,wy,projectRef.project.tile_w,projectRef.project.tile_h,tid,false); } }
+    const [left,right]=visibleTileRange(sx(sx0),viewZoom*projectRef.project.tile_w,GAME_W,mw);
+    const [top,bottom]=visibleTileRange(sy(sy0),viewZoom*projectRef.project.tile_h,GAME_H,mh);
+    const animTime=performance.now(), tiles=new Map();
+    for(let li=Math.max(0,startLayer);li<=Math.min(totalLayers-1,endLayer);li++){
+      const layer=mapObj.layers[li];
+      if(!layer||layer.visible===false) continue;
+      for(let yy=top;yy<bottom;yy++) for(let xx=left;xx<right;xx++){
+        const gx=mx+xx,gy=my+yy,tid=layer.data[gy]?.[gx];
+        if(!tid) continue;
+        let tile=tiles.get(tid);
+        const tw=projectRef.project.tile_w, th=projectRef.project.tile_h;
+        if(!tile){
+          const def=projectRef.tileDefs[tid];
+          if(!def) continue;
+          tile=getRuntimeTileCanvas(def,tw,th,tid,animTime);
+          tiles.set(tid,tile);
+        }
+        const wx=sx0+xx*tw,wy=sy0+yy*th,x=sx(wx),y=sy(wy);
+        ctx.drawImage(tile,x,y,Math.max(1,sx(wx+tw)-x),Math.max(1,sy(wy+th)-y));
+      }
+    }
   }
   function map(mapIndex,sx0,sy0,layer){
     mapIndex=mapIndex==null?0:mapIndex|0;
@@ -12311,6 +12552,7 @@ function makeRuntime(){
     return info;
   }
   function luaCallerSourceInfo(level=2){
+    if(!needsSource && inspectorCaptureMode!=='static' && !inspectorEnabled) return null;
     if(!L || !lua || !to_luastring || !to_jsstring) return null;
     lua.lua_getglobal(L,to_luastring('debug'));
     if(!lua.lua_istable(L,-1)){ lua.lua_pop(L,1); return null; }
@@ -12603,6 +12845,7 @@ function makeRuntime(){
     }
   }
   function getProfilerMetric(source,line){
+    if(!profilerEnabled && !profilerStats.size) return {percentLabel:'Off',selfMs:0,totalMs:0,calls:0,percent:0};
     const stat=profilerStats.get(profilerKey(source,line))||{selfMs:0,totalMs:0,calls:0};
     const measured=[...profilerStats.values()].reduce((sum,item)=>sum+item.selfMs,0);
     const percent=measured>0?(stat.selfMs/measured)*100:0;
@@ -12617,13 +12860,11 @@ function makeRuntime(){
   function getRuntimeCpuMetric(){
     const totals=runtimeFrameSamples.reduce((out,sample)=>({busyMs:out.busyMs+sample.busyMs,intervalMs:out.intervalMs+sample.intervalMs}),{busyMs:0,intervalMs:0});
     const percent=totals.intervalMs>0?Math.min(100,(totals.busyMs/totals.intervalMs)*100):0;
-    return {...totals,percent,windowMs:2000};
+    return {...totals,percent,meanMs:totals.busyMs/Math.max(1,runtimeFrameSamples.length),windowMs:2000};
   }
   function syncProfilerHook(){
-    // The variables panel is also a profiler consumer. Previously the hook was
-    // only installed by the canvas inspector toggle, so opening Variables on
-    // its own could never collect a sample and every function stayed at 0.0%.
-    const shouldEnable=!!((inspectorEnabled || profilerPanelOpen) && L && lua && lauxlib && to_luastring);
+    const shouldEnable=!!(profilerPanelOpen && state.activeView==='runtime' && L && lua && lauxlib && to_luastring);
+    if(shouldEnable===profilerEnabled) return;
     profilerEnabled=shouldEnable;
     profilerStack=[];
     if(!L || !lauxlib || !to_luastring) return;
@@ -12637,6 +12878,7 @@ function makeRuntime(){
     const next=!!open;
     if(profilerPanelOpen===next) return;
     profilerPanelOpen=next;
+    if(next) resetProfiler();
     syncProfilerHook();
   }
   function pushProjectTable(){ lua.lua_newtable(L); lua.lua_pushinteger(L,projectRef.project.tile_w); lua.lua_setfield(L,-2,to_luastring('tile_w')); lua.lua_pushinteger(L,projectRef.project.tile_h); lua.lua_setfield(L,-2,to_luastring('tile_h')); lua.lua_pushinteger(L,projectRef.project.map_w); lua.lua_setfield(L,-2,to_luastring('map_w')); lua.lua_pushinteger(L,projectRef.project.map_h); lua.lua_setfield(L,-2,to_luastring('map_h')); lua.lua_pushinteger(L,projectRef.maps.length); lua.lua_setfield(L,-2,to_luastring('map_count')); lua.lua_pushinteger(L,projectRef.spriteFolders.length); lua.lua_setfield(L,-2,to_luastring('sprite_count')); lua.lua_pushinteger(L,projectRef.sounds.length); lua.lua_setfield(L,-2,to_luastring('sound_count')); lua.lua_pushinteger(L,projectRef.music.length); lua.lua_setfield(L,-2,to_luastring('music_count')); lua.lua_setglobal(L,to_luastring('project')); }
@@ -12666,6 +12908,7 @@ function makeRuntime(){
       return;
     }
     ({ lua, lauxlib, lualib, to_luastring, to_jsstring } = fengariApi);
+    profilerEnabled=false;
     L=lauxlib.luaL_newstate();
     lualib.luaL_openlibs(L);
     const push=(name,fn)=>{ lua.lua_pushjsfunction(L,fn); lua.lua_setglobal(L,to_luastring(name)); };
@@ -12730,28 +12973,89 @@ function makeRuntime(){
     const source=(codeOverride!=null?codeOverride:lastCode);
     const resolvedSource=(source!=null&&source!=='')?source:getProjectLua();
     if(mode==='load') currentMusicSuppressedSignatures.clear();
-    if(!hasStarted){ pendingRunMode=mode; return; }
+    clearTimeout(rebuildTimer);
+    rebuildTimer=0;
+    lastCode=resolvedSource;
+    if(!hasStarted || (!runtimeActive && mode==='load')){
+      pendingRunMode=mode;
+      buildDeferred=true;
+      return;
+    }
+    buildDeferred=false;
     build(resolvedSource, mode==='load'?{suppressAudio:true}:undefined);
   }
-  function setActive(nextActive){ runtimeActive=!!nextActive; if(!runtimeActive) setPaused(false); }
+  let buildDeferred=false, tickQueued=false;
+  function scheduleTick(){
+    if(!runtimeActive || tickQueued) return;
+    tickQueued=true;
+    requestAnimationFrame(tick);
+  }
+  function setActive(nextActive){
+    if(!runtimeActive && nextActive){
+      for(let i=0;i<input.btn.length;i++) input.btnPrev[i]=input.btn[i];
+      keyPressed.clear();
+      input.mouse.pressed=input.mouse.released=0;
+      runtimeFrameSamples.length=0;
+      lastRuntimeFrameAt=0;
+    }
+    runtimeActive=!!nextActive;
+    if(!runtimeActive) setPaused(false);
+    scheduleTick();
+  }
   function setPaused(nextPaused){ runtimePaused=!!nextPaused && hasStarted; if(runtimePaused) pauseRuntimeMusicPlayback(); else if(runtimeActive && state.activeView==='runtime') resumeRuntimeMusicPlayback(); updateRuntimeLayoutSaveState?.(); }
   function startRuntime(mode='run'){
-    runtimeActive=true;
-    if(hasStarted) return;
+    setActive(true);
+    // A quick switch from Code can precede either debounce timer.
+    const latest=getProjectLua();
+    clearTimeout(state.codeDebounce);
+    if(hasStarted && !buildDeferred && !rebuildTimer && latest===lastCode) return;
     hasStarted=true;
-    pendingRunMode=mode||pendingRunMode||'run';
-    queueBuild(pendingRunMode||'run');
+    queueBuild(mode||pendingRunMode||'run',latest);
   }
-  function setLua(code){ pendingCode=code||''; lastCode=pendingCode; if(rebuildTimer) clearTimeout(rebuildTimer); rebuildTimer=setTimeout(()=>queueBuild('load',pendingCode),80); }
-  function loadEditor(codeOverride){ queueBuild('load',codeOverride); }
+  function setLua(code){
+    pendingCode=code||'';
+    lastCode=pendingCode;
+    clearTimeout(rebuildTimer);
+    rebuildTimer=setTimeout(()=>queueBuild('load',pendingCode),80);
+  }
+  function loadEditor(codeOverride){ clearTimeout(state.codeDebounce); queueBuild('load',codeOverride); }
   function rerun(codeOverride){ queueBuild('run',codeOverride); }
   function reset(codeOverride){ queueBuild('run',codeOverride); }
   function callMaybe(name){ if(!L||!builtOk) return false; lua.lua_getglobal(L,to_luastring(name)); if(lua.lua_isfunction(L,-1)){ markRuntimeActivity(name,'called'); const ok=lua.lua_pcall(L,0,0,0); if(ok!==lua.LUA_OK){ const err=to_jsstring(lua.lua_tostring(L,-1)); setLastRunError(`${name} error: ${err}`); builtOk=false; L=null; return false; } return true; } lua.lua_pop(L,1); return true; }
   function hasLuaFunction(name){ if(!L||!builtOk) return false; lua.lua_getglobal(L,to_luastring(name)); const exists=lua.lua_isfunction(L,-1); lua.lua_pop(L,1); return exists; }
   function callFrameCallbacks(){ if(hasLuaFunction('_tick')) return callMaybe('_tick'); return callMaybe('_update') && callMaybe('_draw'); }
   function callPausedDrawCallbacks(){ if(hasLuaFunction('_draw')){ if(!callMaybe('_draw')) return false; callMaybe('__tc_ui_flush_overlay'); drawRuntimeDialog(); return true; } return false; }
-  function tick(){ const frameAt=performance.now(); pollGamepads(); for(let i=0;i<input.btn.length;i++){ input.btnp[i]=input.btn[i]&&!input.btnPrev[i]?1:0; input.btnPrev[i]=input.btn[i]; } updateInspectorControlNudge(); tickInspectorNudge(frameAt); if(!runtimePaused || (runtimePaused && inspectorEnabled && runtimeActive)) inspectorBeginFrame(); const runtimeWorkStarted=performance.now(); if(runtimeActive && !runtimePaused){ if(callFrameCallbacks()) callMaybe('__tc_ui_flush_overlay'); drawRuntimeDialog(); } else if(runtimeActive && runtimePaused && inspectorEnabled){ callPausedDrawCallbacks(); } else if(!runtimeActive){ inspectorBeginFrame(); } recordRuntimeFrame(runtimeActive ? performance.now()-runtimeWorkStarted : 0,frameAt); inspectorFinishFrame(); if($('runtimeVarsPanel')?.classList.contains('show') && !runtimeVarsFunctionDetail && performance.now()-runtimeVarsPanelRefreshAt>500){ runtimeVarsPanelRefreshAt=performance.now(); if(!runtimeVarsPanelHasFocusedEditor()) refreshRuntimeVarsPanel(); } keyPressed.clear(); input.mouse.pressed=0; input.mouse.released=0; requestAnimationFrame(tick); }
-  requestAnimationFrame(tick); resizeDisplay(); return {setLua,loadEditor,rerun,reset,startRuntime,setActive,setPaused,isPaused(){ return !!runtimePaused; },resizeDisplay,hasActiveDialog(){ return !!dialogState.active; },renderInspectorOverlay,toggleInspector(){ return setInspectorEnabled(!inspectorEnabled); },setInspectorEnabled,isInspectorEnabled(){ return !!inspectorEnabled; },setProfilerPanelOpen,getRuntimeCpuMetric,hasLayoutEdits(){ return !!layoutDirty; },getLayoutOverrideCount:layoutOverrideCount,flushLayoutToProject,markLayoutSaved,resetLayoutEdits,getRuntimeVariables,setRuntimeVariable,getInspectorVariables,setInspectorVariable,goToInspectorSelection,getInspectorPointerInfo,handleInspectorKey,stopInspectorKeyNudge,syncProject(p){ projectRef=JSON.parse(JSON.stringify(p)); spriteCache.clear(); tileCache.clear(); runtimeSpriteCache.clear(); ensureProjectData(); resetRuntimeDefaults(); loadRuntimeLayoutOverrides(); leftJoy.reset(); rightJoy.reset(); input.btnFace.fill(0); input.btnDpad.fill(0); input.btn.fill(0); input.btnPrev.fill(0); input.btnp.fill(0); input.btnGamepad.fill(0); input.touchJoy.forEach(joy=>{ joy.x=0; joy.y=0; joy.down=false; }); input.gamepadJoy.forEach(joy=>{ joy.x=0; joy.y=0; joy.down=false; }); input.mouse.x=0; input.mouse.y=0; input.mouse.buttons=0; input.mouse.pressed=0; input.mouse.released=0; input.mouse.down=false; input.mouse.pointers.clear(); dialogState.active=null; dialogState.results.clear(); keyDown.clear(); keyPressed.clear(); recomputeVirtualInput(); applyInputModeUI(); }}; }
+  function tick(){
+    tickQueued=false;
+    if(!runtimeActive) return;
+    const frameAt=performance.now();
+    pollGamepads();
+    for(let i=0;i<input.btn.length;i++){
+      input.btnp[i]=input.btn[i]&&!input.btnPrev[i]?1:0;
+      input.btnPrev[i]=input.btn[i];
+    }
+    updateInspectorControlNudge();
+    tickInspectorNudge(frameAt);
+    if(!runtimePaused || inspectorEnabled) inspectorBeginFrame();
+    const runtimeWorkStarted=performance.now();
+    if(!runtimePaused){
+      if(callFrameCallbacks()) callMaybe('__tc_ui_flush_overlay');
+      drawRuntimeDialog();
+    }else if(inspectorEnabled){
+      callPausedDrawCallbacks();
+    }
+    recordRuntimeFrame(performance.now()-runtimeWorkStarted,frameAt);
+    inspectorFinishFrame();
+    if(state.activeView==='runtime' && $('runtimeVarsPanel')?.classList.contains('show') &&
+       !runtimeVarsFunctionDetail && frameAt-runtimeVarsPanelRefreshAt>500){
+      runtimeVarsPanelRefreshAt=frameAt;
+      if(!runtimeVarsPanelHasFocusedEditor()) refreshRuntimeVarsPanel();
+    }
+    keyPressed.clear();
+    input.mouse.pressed=input.mouse.released=0;
+    scheduleTick();
+  }
+  resizeDisplay(); return {setLua,loadEditor,rerun,reset,startRuntime,setActive,setPaused,isPaused(){ return !!runtimePaused; },resizeDisplay,hasActiveDialog(){ return !!dialogState.active; },renderInspectorOverlay,toggleInspector(){ return setInspectorEnabled(!inspectorEnabled); },setInspectorEnabled,isInspectorEnabled(){ return !!inspectorEnabled; },setProfilerPanelOpen,getRuntimeCpuMetric,hasLayoutEdits(){ return !!layoutDirty; },getLayoutOverrideCount:layoutOverrideCount,flushLayoutToProject,markLayoutSaved,resetLayoutEdits,getRuntimeVariables,setRuntimeVariable,getInspectorVariables,setInspectorVariable,goToInspectorSelection,getInspectorPointerInfo,handleInspectorKey,stopInspectorKeyNudge,syncProject(p){ mapSyncPending=false; projectRef=JSON.parse(JSON.stringify(p)); spriteCache.clear(); tileCache.clear(); runtimeSpriteCache.clear(); ensureProjectData(); resetRuntimeDefaults(); loadRuntimeLayoutOverrides(); leftJoy.reset(); rightJoy.reset(); input.btnFace.fill(0); input.btnDpad.fill(0); input.btn.fill(0); input.btnPrev.fill(0); input.btnp.fill(0); input.btnGamepad.fill(0); input.touchJoy.forEach(joy=>{ joy.x=0; joy.y=0; joy.down=false; }); input.gamepadJoy.forEach(joy=>{ joy.x=0; joy.y=0; joy.down=false; }); input.mouse.x=0; input.mouse.y=0; input.mouse.buttons=0; input.mouse.pressed=0; input.mouse.released=0; input.mouse.down=false; input.mouse.pointers.clear(); dialogState.active=null; dialogState.results.clear(); keyDown.clear(); keyPressed.clear(); recomputeVirtualInput(); applyInputModeUI(); }}; }
 function wireUI(){
   const toolbarBase=$("toolbarBase"), toolbarSub=$("toolbarSub");
   const toolbarGroups={graphics:[["sprites","Sprites"],["map","Map"]],sound:[["sounds","SFX"],["music","Music"]]};
@@ -12861,6 +13165,7 @@ function wireUI(){
   }
   function runRuntimeFromEditor(mode='rerun'){
     primeRuntimeAudioForUserGesture();
+    clearTimeout(state.codeDebounce);
     const code=getProjectLua();
     setView('runtime');
     if(mode==='reset') runtime.reset(code);
@@ -12951,20 +13256,10 @@ function wireUI(){
   bindClick("mapFillBtn",()=>{ state.mapTool = state.mapTool==='fill'?null:'fill'; updateMapToolButtons(); });
   bindClick("mapAnimToggleBtn",()=>{ state.mapAnimPlaying=!state.mapAnimPlaying; if(!state.mapAnimPlaying) state.mapAnimPausedAt=performance.now(); updateMapAnimToggleButton(); drawMapEditor(); });
   bindClick("mapGridBtn",()=>{ state.mapGridVisible=!(state.mapGridVisible!==false); drawMapEditor(); updateMapToolButtons(); });
-  bindClick("mapUndoBtn",()=>{
-    if(!mapHistory.undo.length) return;
-    mapHistory.redo.push(cloneMapLayers(currentLayers()));
-    if(mapHistory.redo.length>60) mapHistory.redo.shift();
-    applyMapHistoryLayers(mapHistory.undo.pop());
-  });
-  bindClick("mapRedoBtn",()=>{
-    if(!mapHistory.redo.length) return;
-    mapHistory.undo.push(cloneMapLayers(currentLayers()));
-    if(mapHistory.undo.length>60) mapHistory.undo.shift();
-    applyMapHistoryLayers(mapHistory.redo.pop());
-  });
+  bindClick("mapUndoBtn",()=>swapMapHistory(mapHistory.undo,mapHistory.redo));
+  bindClick("mapRedoBtn",()=>swapMapHistory(mapHistory.redo,mapHistory.undo));
   bindClick("mapClearBtn",clearCurrentMapLayer);
-  bindClick("applyProjectBtn",()=>{ const p=state.appProject.project; p.tile_w=Math.max(1,parseInt($("tileWInput")?.value||16,10)); p.tile_h=Math.max(1,parseInt($("tileHInput")?.value||16,10)); p.map_w=Math.max(1,parseInt($("mapWInput")?.value||32,10)); p.map_h=Math.max(1,parseInt($("mapHInput")?.value||32,10)); invalidateEditorRenderCache(); ensureProjectData(); syncMapUIFromProject(); runtime.syncProject(state.appProject); });
+  bindClick("applyProjectBtn",()=>{ const p=state.appProject.project; const oldW=p.map_w,oldH=p.map_h; p.tile_w=Math.max(1,parseInt($("tileWInput")?.value||16,10)); p.tile_h=Math.max(1,parseInt($("tileHInput")?.value||16,10)); p.map_w=Math.max(1,parseInt($("mapWInput")?.value||32,10)); p.map_h=Math.max(1,parseInt($("mapHInput")?.value||32,10)); if(oldW!==p.map_w || oldH!==p.map_h) resetMapHistory(); invalidateEditorRenderCache(); ensureProjectData(); syncMapUIFromProject(); runtime.syncProject(state.appProject); });
   bindClick("addMapBtn",()=>{ state.appProject.maps.push(makeEmptyMap(String(state.appProject.maps.length),state.appProject.project.map_w,state.appProject.project.map_h)); invalidateEditorRenderCache(); state.currentMapIndex=state.appProject.maps.length-1; state.currentLayerIndex=0; resetMapHistory(); refreshMapList(); refreshLayerList(); drawMapEditor(); runtime.syncProject(state.appProject); });
   bindClick("addTileBtn",createTile);
   bindClick("deleteTileBtn",deleteSelectedTile);
@@ -12995,18 +13290,26 @@ function wireUI(){
       drawMapEditor();
       return;
     }
-    if(e.button===0 && (state.mapTool==='line' || state.mapTool==='rect' || state.mapTool==='rectfill' || state.mapTool==='circ' || state.mapTool==='circfill')){ pushMapHistory(); mapActionPushed=true; mapRectStart=mapCoordsFromEvent(e); state.mapShapePreview={kind:state.mapTool.startsWith('circ')?'circ':(state.mapTool.startsWith('rect')?'rect':'line'),filled:state.mapTool.endsWith('fill'),start:{x:mapRectStart.tx,y:mapRectStart.ty},end:{x:mapRectStart.tx,y:mapRectStart.ty}}; drawMapEditor(); return; }
-    pushMapHistory(); mapActionPushed=true;
+    if(e.button===0 && (state.mapTool==='line' || state.mapTool==='rect' || state.mapTool==='rectfill' || state.mapTool==='circ' || state.mapTool==='circfill')){ beginMapStroke(); mapActionPushed=true; mapRectStart=mapCoordsFromEvent(e); state.mapShapePreview={kind:state.mapTool.startsWith('circ')?'circ':(state.mapTool.startsWith('rect')?'rect':'line'),filled:state.mapTool.endsWith('fill'),start:{x:mapRectStart.tx,y:mapRectStart.ty},end:{x:mapRectStart.tx,y:mapRectStart.ty}}; drawMapEditor(); return; }
+    beginMapStroke(); mapActionPushed=true;
     painting=true; mapPaintMode=e.button===2?'erase':'paint'; mapPaintLast=paintMapAtEvent(e, undefined, mapPaintMode);
   });
+  window.addEventListener('pointercancel',()=>{
+    if(!mapActionPushed && !mapPanning && !mapSelectionStart) return;
+    finishMapStroke();
+    mapActionPushed=painting=mapPanning=false;
+    mapRectStart=mapPaintLast=mapSelectionStart=mapSelectionBaseCells=state.mapShapePreview=null;
+    drawMapEditor();
+  });
   window.addEventListener('pointerup',e=>{
+    if(!mapActionPushed && !mapPanning && !mapSelectionStart) return;
     if(mapRectStart && e.button===0){
       const end=mapCoordsFromEvent(e);
       if(state.mapTool==='line') paintMapLine(mapRectStart,end);
       else if(state.mapTool==='rect' || state.mapTool==='rectfill') paintMapRect(mapRectStart,end,state.mapTool==='rectfill');
       else if(state.mapTool==='circ' || state.mapTool==='circfill') paintMapCircle(mapRectStart,end,state.mapTool==='circfill');
     }
-    if(mapActionPushed && mapHistory.undo.length && JSON.stringify(mapHistory.undo[mapHistory.undo.length-1])===JSON.stringify(currentLayers())) mapHistory.undo.pop();
+    if(mapActionPushed) finishMapStroke();
     mapActionPushed=false;
     painting=false; mapPanning=false; mapPaintLast=null; mapPaintMode='paint'; mapRectStart=null; mapSelectionStart=null; mapSelectionBaseCells=null; state.mapShapePreview=null; drawMapEditor();
   });
@@ -13229,7 +13532,7 @@ function wireUI(){
       toggleCodeEditorLineComments();
     }
   });
-  bind("codeEditor",'input',()=>{ state.lastEdited='code'; saveEditorToCurrentCodeFile(); applyCodeSearchState({keepIndex:true}); updateCodeLineNumbers(); updateMobileFunctionInspector(); updateProjectRibbon(); restoreCodeEditorEditScrollIfNeeded(); clearTimeout(state.codeDebounce); state.codeDebounce=setTimeout(()=>{ if(state.syncLock) return; runtime.setLua(getProjectLua()); },180); });
+  bind("codeEditor",'input',()=>{ state.lastEdited='code'; saveEditorToCurrentCodeFile(); applyCodeSearchState({keepIndex:true}); updateCodeLineNumbers(true); updateMobileFunctionInspector(); updateProjectRibbon(true); restoreCodeEditorEditScrollIfNeeded(); clearTimeout(state.codeDebounce); state.codeDebounce=setTimeout(()=>{ if(state.syncLock) return; runtime.setLua(getProjectLua()); },180); });
   bind("codeEditor",'scroll',()=>{ transferEditorScrollToShell(); saveCurrentCodeViewState(); hideCodeFunctionTooltip(); });
   bind("codeEditor",'keyup',updateMobileFunctionInspector);
   bind("codeEditor",'click',updateMobileFunctionInspector);
@@ -13318,6 +13621,15 @@ function wireUI(){
   bindClick('runtimeInspectorModeBtn',toggleRuntimeInspectorMode);
   bindClick('runtimeDebugPauseBtn',toggleRuntimeDebugPause);
   bindClick('runtimeVarsBtn',toggleRuntimeVarsDebugPanel);
+  bindClick('runtimeProfileBtn',()=>{
+    const btn=$('runtimeProfileBtn'), enabled=btn.getAttribute('aria-pressed')!=='true';
+    btn.setAttribute('aria-pressed',String(enabled));
+    btn.classList.toggle('active',enabled);
+    btn.textContent=enabled?'Stop profile':'Profile';
+    runtime?.setProfilerPanelOpen?.(enabled);
+    runtimeVarsFunctionDetail=null;
+    refreshRuntimeVarsPanel();
+  });
   bindClick('runtimeVarsCloseBtn',closeRuntimeVarsPanel);
   bind('runtimeVarsPanel','click',e=>e.stopPropagation());
   async function saveRuntimeLayoutFromInspector(){
@@ -13432,7 +13744,7 @@ function bootEditorShell(){
   finishNewProject();
   applyThemeUI();
   refreshProjectList();
-  runEditorAnimationFrame();
+  scheduleEditorAnimation();
 }
 function bootRuntimeIntoEditor(){
   const nextRuntime=initRuntime();
