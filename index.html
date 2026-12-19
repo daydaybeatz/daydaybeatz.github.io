@@ -4260,8 +4260,8 @@ function buildExportRuntimeSource(projectJson, codeJson){
     "const normalizeButtonIndex=value=>{if(typeof value==='number'&&Number.isFinite(value)){const i=value|0;return i>=0&&i<12?i:-1}const s=String(value??'').trim().toLowerCase();if(!s)return-1;if(/^(?:[0-9]|1[01])$/.test(s))return parseInt(s,10);return Object.prototype.hasOwnProperty.call(BUTTON_ALIASES,s)?BUTTON_ALIASES[s]:-1};",
     "const setBtnSource=(source,i,pressed)=>{if(source==='btnFace'){input.btnFace[i]=pressed?1:0;input.btn[i+4]=input.btnFace[i]?1:0;return}if(source==='btnSystem'){input.btnSystem[i]=pressed?1:0;input.btn[i+8]=input.btnSystem[i]?1:0;return}input.btnDpad[i]=pressed?1:0;input.btn[i]=input.btnDpad[i]?1:0;syncLeftMovementInput()};",
     "function setKnobCenter(knob){knob.style.left='calc(50% + 0px)';knob.style.top='calc(50% + 0px)';knob.style.marginLeft='-21px';knob.style.marginTop='-21px'}",
-    "function applyInputModeUI(){const mode=(projectRef.settings&&projectRef.settings.movementInput)==='dpad'?'dpad':'left_joystick';document.getElementById('joyL').style.display=mode==='dpad'?'none':'';document.getElementById('dpadL').style.display=mode==='dpad'?'block':'none';if(mode==='dpad'){input.joy[0].down=false;input.joy[0].x=0;input.joy[0].y=0;setKnobCenter(document.getElementById('knobL'));syncLeftMovementInput()}}",
-    "function normalizeControlMode(value){const mode=String(value??'').trim().toLowerCase();if(mode==='dpad'||mode==='d-pad')return'dpad';if(mode==='joystick'||mode==='left_joystick'||mode==='left joystick')return'left_joystick';return(projectRef.settings&&projectRef.settings.movementInput)==='dpad'?'dpad':'left_joystick'}function default_controls(value){const normalized=normalizeControlMode(value);projectRef.settings=projectRef.settings||{};projectRef.settings.movementInput=normalized;applyInputModeUI();return normalized}",
+    "function applyInputModeUI(){const mode=projectRef.settings&&projectRef.settings.movementInput;document.querySelector('.hud').hidden=mode==='none';document.getElementById('joyL').style.display=mode==='dpad'?'none':'';document.getElementById('dpadL').style.display=mode==='dpad'?'block':'none';if(mode==='dpad'){input.joy[0].down=false;input.joy[0].x=0;input.joy[0].y=0;setKnobCenter(document.getElementById('knobL'));syncLeftMovementInput()}}",
+    "function normalizeControlMode(value){const mode=String(value??'').trim().toLowerCase();if(mode==='dpad'||mode==='d-pad')return'dpad';if(mode==='none'||mode==='off')return'none';if(mode==='joystick'||mode==='left_joystick'||mode==='left joystick')return'left_joystick';return(projectRef.settings&&projectRef.settings.movementInput)==='dpad'?'dpad':'left_joystick'}function default_controls(value){const normalized=normalizeControlMode(value);projectRef.settings=projectRef.settings||{};projectRef.settings.movementInput=normalized;applyInputModeUI();return normalized}",
     "function clamp(v,a,b){return Math.max(a,Math.min(b,v))}function mousePos(clientX,clientY){const rect=c.getBoundingClientRect(),sx=rect.width>0?c.width/rect.width:1,sy=rect.height>0?c.height/rect.height:1;return{x:clamp(Math.floor((clientX-rect.left)*sx),0,c.width-1),y:clamp(Math.floor((clientY-rect.top)*sy),0,c.height-1)}}function pointerMask(e,isUp){const buttons=Number(isUp?0:e.buttons)||0;let mask=0;if(buttons&1)mask|=1;if(buttons&4)mask|=2;if(buttons&2)mask|=4;if(!mask&&!isUp&&(e.pointerType==='touch'||e.pointerType==='pen'))mask|=1;return mask}function updateMouse(e,isUp){const pos=mousePos(e.clientX,e.clientY);input.mouse.x=pos.x;input.mouse.y=pos.y;const prev=input.mouse.pointers.get(e.pointerId)||0,next=pointerMask(e,isUp);if(isUp||next===0)input.mouse.pointers.delete(e.pointerId);else input.mouse.pointers.set(e.pointerId,next);const pressed=(~prev)&next;if(pressed>0)input.mouse.pressed|=pressed;let buttons=0;input.mouse.pointers.forEach(value=>{buttons|=value});input.mouse.buttons=buttons}",
     "function clip(x,y,w,h){if(arguments.length===0||x==null){clipRect=null;return 0}clipRect={x:Number(x)||0,y:Number(y)||0,w:Math.max(0,Number(w)||0),h:Math.max(0,Number(h)||0)};return 0}",
     "function clipPush(){if(!clipRect)return false;ctx.save();ctx.beginPath();ctx.rect(Math.round(clipRect.x),Math.round(clipRect.y),Math.round(clipRect.w),Math.round(clipRect.h));ctx.clip();return true}",
@@ -9329,6 +9329,401 @@ end`}];
   finalizeExampleProjectLoad();
 }
 
+function loadBenchmarkLabExampleProject(){
+  finishNewProject();
+  const p=state.appProject;
+  p.settings.movementInput='none';
+  p.settings.displayMode='normal';
+  p.settings.defaultPrintFont='Inter';
+  p.palette.splice(0,16,'#090f1f','#141e34','#263551','#304361','#6458d1','#385ca8','#acbfdc','#f2f8ff',
+    '#ff4176','#ff815c','#ffdb65','#5cf3c4','#66baff','#877cfe','#ea8bff','#ffd9b3');
+
+  // All artwork lives in ordinary project assets so it can be edited or exported.
+  const pixels={w:7,g:11,b:12,p:13,y:10,o:9,d:2};
+  function art(name,rows){
+    const frame=makeSprite(rows[0].length,rows.length);
+    frame.pixels=rows.map(row=>Array.from(row,ch=>pixels[ch]??-1));
+    return {name,frames:[frame]};
+  }
+  p.spriteFolders=[
+    art("Comet",[
+      "....g.......",
+      "....gg......",
+      "...bggg.....",
+      "..bbggww....",
+      "oygggggbwww.",
+      ".ygggggggggg",
+      "oygggggbwww.",
+      "..bbggww....",
+      "...bggg.....",
+      "....gg......",
+      "....g......."
+    ]),
+    art("Rotor",[
+      "....ppww....",
+      "....ppww....",
+      ".....pw.....",
+      ".....pp.....",
+      "ww..byyb..pp",
+      "wwwpywwybppp",
+      "pppbywwypwww",
+      "pp..byyb..ww",
+      ".....pp.....",
+      ".....wp.....",
+      "....wwpp....",
+      "....wwpp...."
+    ]),
+    art("Circuit",[
+      "dddddddd",
+      "d......d",
+      "d..bbb.d",
+      "d..b...d",
+      "bbbb...d",
+      "d......d",
+      "d......d",
+      "dddddddd"
+    ]),
+    art("Core",[
+      "pppppppp",
+      "p......p",
+      "p.gggg.p",
+      "p.gwwg.p",
+      "p.gwwg.p",
+      "p.gggg.p",
+      "p......p",
+      "pppppppp"
+    ])
+  ];
+  p.project={tile_w:8,tile_h:8,map_w:128,map_h:18};
+  const map=makeEmptyMap("Circuit",128,18);
+  map.layers.length=1;
+  map.layers[0].data.forEach((row,y)=>{
+    for(let x=0;x<row.length;x++) row[x]=(x+3*y)%11===0 ? 2 : 1;
+  });
+  p.maps=[map];
+  p.tileDefs={0:makeBlankTileDef(),1:{source:'2a',bg:p.palette[0],flags:{}},2:{source:'3a',bg:p.palette[1],flags:{}}};
+  p.codeFiles=[
+    {name:'main.lua',tabTheme:0,content:`-- BENCHMARK LAB  |  480 x 270
+-- Left/right or A/D: switch tests. Up/down or W/S: change load.
+-- R: reset this test. Tap the buttons on phones and tablets.
+-- Edit the rows below to change defaults, increments and limits.
+-- Each row uses: title, unit, initial load, step, maximum, function.
+-- Edit the renderers in tests.lua and the instruments in panel.lua.
+include "tests.lua"
+include "panel.lua"
+
+tests = {
+  {"Sprite fleet",  "ships",     100, 25, 2000, fleet},
+  {"Rotation",      "rotors",     60, 15,  900, rotors},
+  {"Scaling",       "sprites",    48, 12,  720, scaling},
+  {"Palette swaps", "ships",      48, 12,  600, recolor},
+  {"Pixel field",   "pixels",    500,100, 6000, stars},
+  {"Rectangles",    "boxes",     150, 50, 3000, boxes},
+  {"Circles",       "rings",      50, 10,  500, rings},
+  {"Vector tunnel", "lines",      80, 20,  800, tunnel},
+  {"Text rendering","labels",     40, 10,  400, labels},
+  {"Tile scroll",   "passes",      1,  1,   12, scrolling},
+  {"Collisions",    "bodies",     32,  8,  160, contacts},
+  {"Gravity",       "particles", 150, 50, 2500, gravity}
+}
+
+page = 1
+loads = {}
+fps = nil
+test_ms = nil
+local started, frames, work, previous
+local held, repeat_at
+
+local function restart(now)
+  started, frames, work, previous = now, 0, 0, now
+  fps, test_ms = nil, nil
+  reset_plot()
+  reset_world(loads[page])
+end
+
+function _init()
+  default_controls("none")
+  for i,test in ipairs(tests) do
+    loads[i] = math.max(0, math.min(test[3],test[5]))
+  end
+  restart(clock())
+end
+
+local function input(now)
+  local mx,my,buttons,pressed = mouse()
+  local hit = button_at(mx,my)
+  local tap = (pressed & 1) ~= 0 and hit or nil
+  local down = (buttons & 1) ~= 0 and hit or nil
+  if tap=="prev" or keyp("left") or keyp("a") then
+    page = (page-2) % #tests + 1
+    restart(now)
+  elseif tap=="next" or keyp("right") or keyp("d") then
+    page = page % #tests + 1
+    restart(now)
+  elseif tap=="reset" or keyp("r") then
+    loads[page] = math.max(0, math.min(tests[page][3],tests[page][5]))
+    restart(now)
+  end
+
+  local more = tap=="plus" or keyp("up") or keyp("w") or keyp("=") or keyp("+")
+  local less = tap=="minus" or keyp("down") or keyp("s") or keyp("-")
+  local dir = 0
+  if more or down=="plus" or key("up") or key("w") or key("=") or key("+") then
+    dir = 1
+  elseif less or down=="minus" or key("down") or key("s") or key("-") then
+    dir = -1
+  end
+  local fresh = dir~=held or more or less
+  if dir~=0 and (fresh or now>=repeat_at) then
+    local test = tests[page]
+    local value = math.max(0,math.min(test[5],loads[page]+dir*test[4]))
+    if value~=loads[page] then
+      loads[page]=value
+      restart(now)
+    end
+    repeat_at = now + (fresh and 0.42 or 0.12)
+  end
+  held = dir
+  return down
+end
+
+function _tick()
+  local now = clock()
+  local active = input(now)
+  local dt = now-previous
+  if dt>2 then
+    -- Ignore a long pause when the tab or debugger resumes.
+    restart(now)
+    dt=0
+  end
+  previous=now
+  local elapsed = now-started
+  if elapsed>=0.5 and frames>0 then
+    -- Sample complete frame intervals, including the HUD and browser wait.
+    fps = frames/elapsed
+    test_ms = 1000*work/frames
+    push_plot(fps)
+    started, frames, work = now, 0, 0
+  end
+
+  cls(0)
+  local before = clock()
+  tests[page][6](loads[page],now,math.min(0.05,dt))
+  -- Average test execution time excludes the HUD and deferred browser painting.
+  work = work + clock()-before
+  frames = frames+1
+  draw_panel(active)
+end`},
+    {name:'tests.lua',tabTheme:7,content:`-- Each test receives the current load, time in seconds and frame delta.
+-- The stage between the header and controls is 480 x 152.
+local sin,cos,floor = math.sin,math.cos,math.floor
+local ink = {11,12,14,10,7,9}
+local bodies = {}
+
+-- Build repeatable positions outside the measured loop.
+function reset_world(n)
+  bodies = {}
+  local seed = 73
+  local function pick(limit)
+    seed = (seed*16807.0)%2147483647
+    return floor(seed/2147483647*limit)
+  end
+  for i=1,n do
+    bodies[i] = {
+      x=pick(456), y=pick(124),
+      vx=25+pick(93), vy=pick(140)-70,
+      c=ink[i%#ink+1]
+    }
+  end
+end
+
+function fleet(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    local x=(b.x+t*b.vx)%466
+    local y=61+b.y+6*sin(t*2+i)
+    spr("0a",x,y)
+  end
+end
+
+function rotors(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    r_spr("1a",b.x+6,b.y+57,(t*b.vx*2+i*23)%360)
+  end
+end
+
+function scaling(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    local scale=floor(5+5*sin(t*2+i))
+    sspr("0a",17+b.x*0.97,67+b.y*0.93,scale,scale,true,false)
+  end
+end
+
+function recolor(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    pal(11,b.c)
+    spr("0a",(b.x+t*45)%466,58+b.y)
+    pal()
+  end
+end
+
+function stars(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    pset((b.x-t*b.vx*2)%480,51+(b.y*1.16)%144,b.c)
+  end
+end
+
+function boxes(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    local x=(b.x+t*b.vx)%467
+    local y=57+b.y
+    rectfill(x,y,x+3+i%10,y+3+i%9,b.c)
+  end
+end
+
+function rings(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    circ(14+b.x*0.985,64+b.y*0.96,3+(i+t*8)%10,b.c)
+  end
+end
+
+function tunnel(n,t)
+  for i=1,n do
+    local a=i*2.4+t*0.3
+    local z=(t*0.48+i*0.618)%1
+    local x,y=220*cos(a),67*sin(a)
+    line(240+z*z*x,124+z*z*y,240+(z*z+0.07)*x,124+(z*z+0.07)*y,ink[i%6+1])
+  end
+end
+
+function labels(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    print("ID-"..i,11,(b.x+t*20)%433,57+b.y,b.c)
+  end
+end
+
+-- Draw 61 x 18 tiles from the editable map per pass. The last pass
+-- is opaque, so earlier layers measure intentional overdraw.
+function scrolling(n,t)
+  for i=1,n do
+    local x=floor(t*(24+i*8))%512
+    pmap(0,floor(x/8),0,-(x%8),52,61,18,0,0)
+  end
+end
+
+-- Check each pair exactly once. Nearby bodies light up.
+function contacts(n,t)
+  for i=1,n do
+    local b=bodies[i]
+    b.px=9+(b.x+t*b.vx*0.4)%462
+    b.py=59+(b.y+t*b.vy*0.4)%132
+    b.hit=false
+  end
+  for i=1,n do
+    local a=bodies[i]
+    for j=i+1,n do
+      local b=bodies[j]
+      local x,y=a.px-b.px,a.py-b.py
+      if x*x+y*y<256 then
+        a.hit,b.hit=true,true
+      end
+    end
+  end
+  for i=1,n do
+    local b=bodies[i]
+    circ(b.px,b.py,8,b.hit and 9 or 12)
+  end
+end
+
+function gravity(n,t,dt)
+  for i=1,n do
+    local b=bodies[i]
+    b.vy=b.vy+220*dt
+    b.x=(b.x+b.vx*dt)%476
+    b.y=b.y+b.vy*dt
+    if b.y>140 then
+      b.y=140
+      b.vy=-120-i%112
+    end
+    rectfill(b.x,54+b.y,b.x+2,56+b.y,b.c)
+  end
+end`},
+    {name:'panel.lua',tabTheme:11,content:`-- One sample every half second. Bars show the last 12 seconds.
+local plot = {}
+local controls = {
+  {"prev",  8, 83, "< Prev",  17},
+  {"minus",89,138, "-",       19},
+  {"plus",265,314, "+",       18},
+  {"reset",320,389,"Reset",   16},
+  {"next",395,471, "Next >",  15}
+}
+
+function reset_plot()
+  plot = {}
+end
+
+function push_plot(value)
+  if #plot>=24 then table.remove(plot,1) end
+  table.insert(plot,value)
+end
+
+function button_at(x,y)
+  if y<210 or y>264 then return nil end
+  for _,b in ipairs(controls) do
+    if x>=b[2] and x<=b[3] then return b[1] end
+  end
+end
+
+function draw_panel(active)
+  local test,n = tests[page],loads[page]
+  local status = not fps and 6 or fps>=55 and 11 or fps>=30 and 10 or 9
+  rectfill(0,0,479,46,1)
+  print(string.format("LAB  %02d / %02d",page,#tests),11,10,4,11)
+  print(test[1],19,9,18,7)
+  print("TEST TIME",10,188,5,6)
+  print(test_ms and string.format("%.2f ms",test_ms) or "...",15,188,19,7)
+  rectfill(278,6,379,38,0)
+  for i,v in ipairs(plot) do
+    local x=280+4*(24-#plot+i-1)
+    local h=math.min(29,math.max(1,math.floor(v*0.32)))
+    rectfill(x,37-h,x+2,37,v>=55 and 11 or v>=30 and 10 or 9)
+  end
+  rectfill(278,18,280,18,6)
+  rectfill(377,18,379,18,6)
+  print("FPS",10,393,5,6)
+  print(fps and string.format("%.1f",fps) or "...",21,392,15,status)
+  for i=1,#tests do
+    local w=480/#tests
+    rectfill((i-1)*w,45,i*w-3,47,i==page and 11 or 2)
+  end
+
+  rectfill(0,201,479,269,1)
+  rectfill(8,205,471,207,2)
+  if n>0 then rectfill(8,205,8+463*n/test[5],207,11) end
+  for _,b in ipairs(controls) do
+    local name,x,x2=b[1],b[2],b[3]
+    local limit=(name=="minus" and n==0) or (name=="plus" and n>=test[5])
+    local adjust=name=="plus" or name=="minus"
+    local bg=limit and 2 or active==name and 7 or adjust and 11 or 3
+    rectfill(x,215,x2,260,bg)
+    print(b[4],adjust and 23 or 14,x+b[5],adjust and 223 or 228,limit and 6 or (bg==3 and 7 or 0))
+  end
+  local value=tostring(n)
+  print(value,21,202-#value*6,212,7)
+  print(test[2],12,202-#test[2]*3,241,6)
+  if n==0 then print("Zero load",15,202,114,6) end
+end`}
+  ];
+  finalizeExampleProjectLoad();
+}
+
 function getExampleProjects(){
   return [
     {id:'collision',category:'games',name:'Scrolling Wall Collision',description:'Separate button + joystick movement, wall checks, map scrolling with camera(), and btnp() zoom controls.',loader:loadExampleProject},
@@ -9341,7 +9736,8 @@ function getExampleProjects(){
     {id:'ui-mouse',category:'ui examples',name:'UI + Mouse Studio',description:'default_box(), entry_box(), confirm_box(), message_box(), mouse(), pget(), and particle drawing with higher-contrast readability colors.',loader:loadUiMouseExampleProject},
     {id:'updated-ui-function-example',category:'ui examples',name:'UI FUNCTIONS/buttons, lists and dropdowns',description:'Easy UI demo with two team lists, selectable transfer button, dynamic dropdown label, and independent circle toggles.',loader:loadUiFunctionsExampleProject},
     {id:'poster',category:'games',name:'Mushroom Run Platformer',description:'A side-scrolling platformer with a main menu, sprite animation, pickups via mget()/mset(), camera scrolling, particles, and a win banner.',loader:loadPosterShowcaseExampleProject},
-    {id:'tetris-theme',category:'games',name:'Neon Stack (Tetris Style)',description:'Tetronimoes puzzle game with falling pieces, line clears, rotation, score, level speed-up, and persistent high-score board via save_data()/load_data().',loader:loadTetrisThemeExampleProject}
+    {id:'tetris-theme',category:'games',name:'Neon Stack (Tetris Style)',description:'Tetronimoes puzzle game with falling pieces, line clears, rotation, score, level speed-up, and persistent high-score board via save_data()/load_data().',loader:loadTetrisThemeExampleProject},
+    {id:'benchmark-lab',category:'performance',name:'Benchmark Lab',description:'Cycle through 12 editable tests for sprites, particles, text, tiles and collisions. Tap Prev or Next or press Left or Right. Change the load with + and - or Up and Down. Reset (R) restores the current test. FPS and test time refresh twice a second. Edit defaults in main.lua and workloads in tests.lua.',loader:loadBenchmarkLabExampleProject},
   ];
 }
 function setProjectCode(code){ state.syncLock=true; try{$("codeEditor").value=code; saveEditorToCurrentCodeFile(); runtime.setLua(getProjectLua()); state.lastEdited="code";} finally{state.syncLock=false;} }
